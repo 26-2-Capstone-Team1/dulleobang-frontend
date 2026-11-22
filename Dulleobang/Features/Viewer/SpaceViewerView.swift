@@ -12,6 +12,7 @@ struct ViewerRoute: Identifiable {
     var openRemoval = false               // 열자마자 "가구 빼 보기"
     var initialPlacements: [Placement]? = nil
     var startInPlan = false               // 평면(위에서 내려다보기)으로 열기 (상세의 '평면도')
+    var ownerIsBroker = false             // 인증 중개사가 올린 매물 (가구 구분에서 '내 가구에도 넣기'를 처음엔 끈다)
 }
 
 extension ViewerRoute {
@@ -20,6 +21,7 @@ extension ViewerRoute {
         self.init(listingId: l.listingId, title: Fmt.price(l), subtitle: Fmt.shortLocation(l.location),
                   roomStateId: roomStateId, knownRoomStateId: knownRoomStateId, openFurnitureTray: openFurnitureTray,
                   openRemoval: openRemoval, initialPlacements: initialPlacements)
+        ownerIsBroker = l.agent?.isVerified == true
     }
 }
 
@@ -34,7 +36,9 @@ struct SpaceViewerView: View {
     @State private var showFurniturePicker: Bool
     @State private var showOwnership = false
     @State private var showRemoval = false
-    @AppStorage("viewerGestureHintShown") private var gestureHintShown = false   // 처음 한 번만 확대 · 축소 방법 안내
+    @AppStorage("walkHintShown.v2") private var walkHintShown = false   // 1인칭 조작 안내는 처음 한 번만 (3초)
+    @AppStorage(WalkOptions.eyeKey) private var eyeHeight = EyeHeightSlider.defaultHeight
+    @State private var walkHint: String?
     @Environment(\.dismiss) private var dismiss
 
     init(route: ViewerRoute, isBroker: Bool = false) {
@@ -61,6 +65,8 @@ struct SpaceViewerView: View {
                         if model.overlay && !model.dimensionsText.isEmpty {
                             Text(model.dimensionsText)
                                 .font(.caption2.monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)             // 옆에 'AI로 만든 예상 모습' 이 같이 뜨면 두 줄로 꺾였다
                                 .foregroundStyle(Color.white)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
@@ -80,6 +86,33 @@ struct SpaceViewerView: View {
                     modeSwitch
                 }
                 .padding(12)
+                if model.mode == .walk && model.loading == nil {
+                    // 눈높이 바: 오른쪽 가장자리에서 16 pt 안쪽, 세로 가운데, 높이의 40 %. 바는 그리기만 하고, 이 자리에서 시작한 터치는
+                    // 뷰어(viewer.js)가 둘러보기 · 걷기로 넘기지 않고 손가락 높이를 알려 준다 → model.eyeTouch (SwiftUI 제스처는 3D 위에서 터치를 못 받음)
+                    GeometryReader { g in
+                        EyeHeightSlider(height: $eyeHeight, maxHeight: model.eyeHeightMax, active: model.eyeAdjusting) { h in
+                            model.viewer.call("setEyeHeight", h)
+                        }
+                        .frame(height: g.size.height * 0.4)
+                        .position(x: g.size.width - 16 - EyeHeightSlider.touchWidth / 2, y: g.size.height / 2)
+                    }
+                }
+                if let h = walkHint {
+                    Text(h)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 48)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                        .task {
+                            try? await Task.sleep(for: .seconds(3))
+                            withAnimation { walkHint = nil }
+                        }
+                }
                 if let msg = model.loading { loadingCard(msg) }
             }
             bottomPanel
@@ -89,9 +122,13 @@ struct SpaceViewerView: View {
         .task {
             if route.startInPlan { model.mode = .overview }     // 상세의 '평면도' 로 열었으면 위에서 내려다보기부터
             await model.load()
-            if !gestureHintShown && model.mode == .walk {
-                gestureHintShown = true
-                model.toast = "두 손가락으로 오므리면 넓게 보여요"
+            if !walkHintShown && model.mode == .walk {      // 처음 1인칭에 들어오면 3초 동안 조작 안내
+                walkHintShown = true
+                withAnimation {
+                    walkHint = WalkOptions.current.scheme == "B"
+                        ? "왼쪽 엄지: 걷기 · 오른쪽 드래그: 둘러보기 · 바닥 탭: 이동 · 핀치: 줌 · 오른쪽 바: 눈높이"
+                        : "드래그: 둘러보기 · 바닥 탭: 이동 · 두 손가락: 걷기 · 핀치: 줌 · 오른쪽 바: 눈높이"
+                }
             }
             if myRoomStateId == nil {           // 전에 만들어 둔 내 입주 상태가 있으면 "입주 예상 보기"로 바로 갈 수 있게
                 myRoomStateId = await RoomStateAPI.latestReady(listingId: model.listingId,
@@ -118,10 +155,10 @@ struct SpaceViewerView: View {
         }
         .sheet(isPresented: $showOwnership, onDismiss: { model.restoreOwnershipColors() }) {
             ObjectOwnershipView(listingId: model.listingId, objects: model.objects, objectsVersion: model.objectsVersion,
-                                names: model.objectNames, shots: model.shots,
+                                names: model.objectNames, shots: model.shots, addToMineByDefault: !route.ownerIsBroker,
                                 onPreview: { id, type in model.previewOwnership(id, type) },
-                                onSaved: {
-                                    model.toast = "가구 구분을 저장했습니다"
+                                onSaved: { message in
+                                    model.toast = message
                                     Task { await model.refreshSpaceInfo() }
                                 },
                                 onStale: { message in
@@ -130,19 +167,8 @@ struct SpaceViewerView: View {
                                 })
         }
         .sheet(isPresented: $showRemoval) {
-            RoomStateCreateView(listingId: model.listingId, objects: model.objects,
-                                spaceVersion: model.spaceVersion, objectsVersion: model.objectsVersion,
-                                names: model.objectNames, shots: model.shots,
-                                onPreview: { ids in model.previewRemoval(ids) },
-                                onCreated: { rsId in myRoomStateId = rsId },      // 닫아도 "입주 예상 보기"로 이어서 볼 수 있게
-                                onReady: { rsId in
-                                    myRoomStateId = rsId
-                                    Task { await model.showRoomState(rsId) }
-                                },
-                                onStale: { message in
-                                    model.toast = message
-                                    Task { await model.refreshSpaceInfo() }
-                                })
+            FurnitureRemovalView(objects: model.objects, removed: model.currentRemovedIds,
+                                 names: model.objectNames, shots: model.shots) { ids in model.previewRemoval(ids) }
             .presentationDetents([.medium, .large])
         }
         .errorAlert($model.error)
@@ -180,7 +206,7 @@ struct SpaceViewerView: View {
                 if !route.subtitle.isEmpty {
                     Text(route.subtitle).font(.caption2).foregroundStyle(Color.white.opacity(0.7))
                 }
-                Text(route.title + (model.isMovein ? " · 입주 예상" : ""))
+                Text(route.title)                       // '입주 예상' 은 아래 [지금 모습 | 입주 예상] 과 AI 표시가 이미 알려 준다
                     .font(.headline.weight(.bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
@@ -362,23 +388,25 @@ struct SpaceViewerView: View {
     }
 }
 
-/// 내 가구 목록에서 하나 골라 배치
+/// 내 가구 목록에서 하나 골라 배치 (여기서 바로 웹에서 가져오기 — 상품 링크로 내 가구에 넣을 수도 있다)
 struct FurniturePickerSheet: View {
     let placedIds: Set<String>
     let onPick: (Furniture) -> Void
     @State private var items: [Furniture] = []
     @State private var error: String?
     @State private var loading = true
+    @State private var showCatalog = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
                 if !loading && items.isEmpty {
-                    Text("등록된 가구가 없습니다. 마이페이지 › 내 가구에서 먼저 가구를 촬영해 주세요.")
+                    Text("등록된 가구가 없습니다. 오른쪽 위 ‘웹에서 가져오기’에 상품 링크를 넣거나, 마이페이지 › 내 가구에서 가구를 촬영해 주세요.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { f in
+                    let usable = f.isReady && !placedIds.contains(f.furnitureId)
                     Button {
                         onPick(f)
                         dismiss()
@@ -389,19 +417,33 @@ struct FurniturePickerSheet: View {
                                 Text("배치됨").font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                        .foregroundStyle(DB.ink)             // 버튼 색(초록)으로 물들지 않게 — 내 가구 목록과 같은 검은 글자 (.primary 는 버튼 색을 따라가서 초록으로 남았다)
+                        .opacity(usable ? 1 : 0.45)
                     }
-                    .disabled(!f.isReady || placedIds.contains(f.furnitureId))
+                    .disabled(!usable)
                 }
             }
             .navigationTitle("내 가구 불러오기")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("웹에서 가져오기") { showCatalog = true }
+                }
+            }
             .overlay { if loading { ProgressView() } }
-            .task {
-                do { items = try await FurnitureAPI.mine() } catch { self.error = error.userMessage }
-                loading = false
+            .task { await load() }
+            .sheet(isPresented: $showCatalog) {
+                WebFurnitureImportView(onAdded: { Task { await load() } })
             }
             .errorAlert($error)
         }
+        .preferredColorScheme(.light)        // 3D 뷰어는 다크지만 이 목록 · 웹에서 가져오기는 밝은 화면 기준으로 만든 것이라, 다크에서는 글자가 안 보였다 (11.22)
+        .presentationBackground(Color(.systemGroupedBackground))     // 반쯤 올라온 시트는 유리처럼 비쳐서 뒤의 3D 가 글자에 겹쳤다 → 불투명하게
+    }
+
+    private func load() async {
+        do { items = try await FurnitureAPI.mine() } catch { if !error.isCancellation { self.error = error.userMessage } }
+        loading = false
     }
 }
 
@@ -512,6 +554,8 @@ struct MeshPreviewView: View {
                 loading = nil
             case .bounds(let lo, let hi):
                 sizeText = String(format: "%.2f × %.2f m · 높이 %.2f m", hi.x - lo.x, hi.z - lo.z, hi.y - lo.y)
+            case .mode(let m):
+                if let v = ViewMode(rawValue: m) { mode = v }
             default:
                 break
             }
@@ -530,5 +574,91 @@ struct MeshPreviewView: View {
                                               room: RoomPayload(empty), objects: [], removed: [], sceneRemoved: [], glass: []))
         viewer.call("setMode", mode.rawValue)
         viewer.call("setOverlay", false)
+    }
+}
+
+// MARK: - 1인칭 눈높이 바 (앱 제안 11.20)
+
+/// 1인칭에서 화면 오른쪽 가장자리에 세로로 늘 보이는 눈높이 바. 아래 = 낮게.
+/// 눈금은 사람 눈높이 구간에 길이의 절반을 준다: 0~25 % = 0.3~1.0 m, 25~75 % = 1.0~1.8 m, 75~100 % = 1.8 m ~ (천장 − 0.15 m).
+/// 1.5 m 에 기본값 눈금이 있고 ±3 cm 안에서는 붙는다. 손잡이를 끌거나 트랙을 탭하면 바로 그 값을 보내고(카메라는 뷰어가 0.1초쯤에 걸쳐 따라간다),
+/// 조절하지 않을 때는 반투명. 보이는 트랙은 6 pt, 터치 폭은 44 pt. 마지막 값은 기기에 남는다(@AppStorage)
+struct EyeHeightSlider: View {
+    @Binding var height: Double
+    let maxHeight: Double
+    var active = false                  // 손가락으로 조절하는 중 (진하게)
+    let onChange: (Double) -> Void      // 보이스오버로 조절할 때
+
+    static let minHeight = 0.3, defaultHeight = 1.5, snapRange = 0.03, touchWidth: CGFloat = 44
+
+    /// 바 위의 자리(0 = 아래 ~ 1 = 위) → 눈높이 (m)
+    static func height(at t: Double, top: Double) -> Double {
+        let t = min(max(t, 0), 1), top = max(top, minHeight)
+        let h: Double
+        if t <= 0.25 { h = 0.3 + t / 0.25 * 0.7 }
+        else if t <= 0.75 { h = 1.0 + (t - 0.25) / 0.5 * 0.8 }
+        else { h = 1.8 + (t - 0.75) / 0.25 * max(top - 1.8, 0) }
+        return min(h, top)
+    }
+
+    /// 눈높이 → 바 위의 자리 (0 = 아래 ~ 1 = 위)
+    static func position(of h: Double, top: Double) -> Double {
+        let top = max(top, minHeight), h = min(max(h, minHeight), top)
+        if h <= 1.0 { return (h - 0.3) / 0.7 * 0.25 }
+        if h <= 1.8 { return 0.25 + (h - 1.0) / 0.8 * 0.5 }
+        return top > 1.8 ? 0.75 + (h - 1.8) / (top - 1.8) * 0.25 : 0.75
+    }
+
+    /// 기본값(1.5 m) ±3 cm 안이면 1.5 m 에 붙이고, 아니면 1 cm 단위로
+    static func snapped(_ h: Double) -> Double {
+        abs(h - defaultHeight) <= snapRange ? defaultHeight : (h * 100).rounded() / 100
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let H = max(g.size.height, 1), cx = Self.touchWidth / 2
+            let shown = min(max(height, Self.minHeight), maxHeight)
+            let y = (1 - Self.position(of: shown, top: maxHeight)) * H
+            let tickY = (1 - Self.position(of: Self.defaultHeight, top: maxHeight)) * H
+            ZStack {
+                Capsule().fill(Color.white.opacity(0.6)).frame(width: 6, height: H).position(x: cx, y: H / 2)
+                if Self.defaultHeight <= maxHeight {
+                    Capsule().fill(Color.white).frame(width: 16, height: 2).position(x: cx, y: tickY)    // 기본값 1.5 m 눈금
+                }
+                Circle().fill(Color.white).frame(width: 22, height: 22)
+                    .shadow(color: Color.black.opacity(0.35), radius: 3)
+                    .position(x: cx, y: y)
+                Text(String(format: "%.2f m", shown))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.6), in: Capsule())
+                    .fixedSize()
+                    .position(x: -30, y: y)                         // 손잡이 왼쪽 (바는 화면 오른쪽 끝)
+                    .opacity(active ? 1 : 0)                        // 조절할 때만 — 늘 떠 있으면 3D 치수 라벨(수납장 등) 위에 겹쳤다 (11.22)
+            }
+            .frame(width: Self.touchWidth, height: H)
+        }
+        .allowsHitTesting(false)            // 터치는 뷰어가 받는다 (위 설명)
+        .frame(width: Self.touchWidth)
+        .opacity(active ? 1 : 0.5)
+        .animation(.easeOut(duration: 0.2), value: active)
+        .accessibilityElement()
+        .accessibilityLabel("눈높이")
+        .accessibilityValue(String(format: "%.2f 미터", min(max(height, Self.minHeight), maxHeight)))
+        .accessibilityAdjustableAction { dir in
+            let step = dir == .increment ? 0.05 : -0.05
+            set(min(max(height + step, Self.minHeight), maxHeight))
+        }
+    }
+
+    /// 1 cm 단위(1.5 m ±3 cm 는 1.5 m)로 맞춰 바로 보낸다. 기본값에 붙을 때 톡
+    private func set(_ raw: Double) {
+        let h = Self.snapped(raw)
+        guard abs(h - height) > 0.0001 else { return }
+        if h == Self.defaultHeight { UISelectionFeedbackGenerator().selectionChanged() }
+        height = h
+        onChange(h)
     }
 }

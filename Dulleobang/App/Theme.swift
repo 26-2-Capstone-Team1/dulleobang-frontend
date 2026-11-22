@@ -128,7 +128,7 @@ struct SearchField: View {
 
 // MARK: - 버튼
 
-/// 초록 큰 버튼 ("채팅하기", "매물 등록하기", "인증 완료하기")
+/// 초록 큰 버튼 ("채팅하기", "매물 등록하기", "인증 신청하기")
 struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
@@ -626,12 +626,12 @@ struct ListingRow: View {
                             if listing.isSpaceReady { ThreeDBadge().padding(4) }
                         }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(Fmt.priceShort(listing)).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
                         HStack(spacing: 6) {
-                            Text([Fmt.dealLabel(listing), Fmt.cardFacts(listing)].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption.weight(.medium)).foregroundStyle(DB.ink).lineLimit(1)
-                            if listing.agent?.isVerified == true { VerifiedBrokerBadge() }
+                            Text(Fmt.priceShort(listing)).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
+                            if listing.agent?.isVerified == true { VerifiedBrokerBadge() }     // 방 정보 줄에 두면 "오피스텔 · 6.3평…" 처럼 층이 잘렸다
                         }
+                        Text([Fmt.dealLabel(listing), Fmt.cardFacts(listing)].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption.weight(.medium)).foregroundStyle(DB.ink).lineLimit(1)
                         Text(Fmt.cardSub(listing)).font(.caption).foregroundStyle(DB.sub).lineLimit(1)
                     }
                     Spacer(minLength: 0)

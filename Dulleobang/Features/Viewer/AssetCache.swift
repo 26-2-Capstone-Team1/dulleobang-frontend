@@ -16,6 +16,10 @@ enum AssetCache {
 
     static func viewerURL(for uri: String, defaultExt: String,
                           progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
+        var uri = uri
+        if uri.hasPrefix(AssetRef.scheme) {                 // 서버가 AssetRef 에 url 을 안 준 파일 → 다운로드 주소를 받아서
+            uri = try await AssetAPI.downloadURL(fileId: String(uri.dropFirst(AssetRef.scheme.count)))
+        }
         guard let remote = AssetURL.resolve(uri) else { throw URLError(.badURL) }
         var keyComps = URLComponents(url: remote, resolvingAgainstBaseURL: false)
         keyComps?.query = nil

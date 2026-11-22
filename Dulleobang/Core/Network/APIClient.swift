@@ -178,7 +178,12 @@ enum ServerErrorText {
     ]
 
     /// 실패한 AI 작업의 원인 코드 (GET /ai-jobs/{jobId} 의 error.code) → 문구
+    /// 대기열에서 3시간을 넘겨 백엔드가 실패 처리한 작업 ("AI queue wait exceeded 180 minutes.", 11.20)
+    static let queueTimeout = "AI 처리 대기 시간(3시간)이 지나 자동으로 실패 처리됐어요. 잠시 후 다시 올려 주세요."
+
     static let jobFailure: [String: String] = [
+        "QUEUE_TIMEOUT": queueTimeout,
+        "QUEUE_WAIT_EXCEEDED": queueTimeout,
         "INSUFFICIENT_FRAMES": "촬영한 사진이 부족합니다. 더 천천히, 빠진 곳 없이 다시 촬영해 주세요.",
         "TRACKING_UNSTABLE": "촬영 중 위치 추적이 불안정했습니다. 더 천천히 움직이며 다시 촬영해 주세요.",
         "SCALE_UNRELIABLE": "공간의 크기를 정확히 재지 못했습니다. 다시 촬영해 주세요.",
@@ -402,13 +407,15 @@ final class APIClient {
     }
 
     /// ifMatch: 화면이 알고 있는 버전(예: 가구 구분의 objectsVersion). 없으면 기억해 둔 ETag 를 쓴다
+    /// idempotencyKey: 화면이 정한 Idempotency-Key (저장 버튼을 다시 눌러도 서버가 한 번만 처리하게). 없으면 요청마다 새로 만든다
     func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?, query: [URLQueryItem] = [],
-                                          ifMatch: String? = nil) async throws -> T {
+                                          ifMatch: String? = nil, idempotencyKey: String? = nil) async throws -> T {
         var req = request(method, path, query: query)
         if let body {
             req.httpBody = try encoder.encode(body)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        if let idempotencyKey { req.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         applySafetyHeaders(&req, method: method, path: path, ifMatch: ifMatch)
         var (data, resp) = try await perform(req, path: path, query: query)
         // 428 = 버전을 몰라서 못 보냄. 내 것만 있는 자원(배치)일 때만 지금 버전을 받아 한 번 다시 보낸다.
@@ -435,7 +442,9 @@ final class APIClient {
         return tag
     }
 
-    func post<T: Decodable, B: Encodable>(_ path: String, _ body: B) async throws -> T { try await send("POST", path, body: body) }
+    func post<T: Decodable, B: Encodable>(_ path: String, _ body: B, idempotencyKey: String? = nil) async throws -> T {
+        try await send("POST", path, body: body, idempotencyKey: idempotencyKey)
+    }
     func post<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await send("POST", path, body: Optional<Empty0>.none, query: query)
     }

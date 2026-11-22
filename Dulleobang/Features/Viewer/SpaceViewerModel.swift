@@ -5,6 +5,19 @@ import UIKit
 /// walk = 1인칭(방 안에서 둘러보기), overview = 평면뷰(위에서 내려다보기, 기울여 입체로도 볼 수 있음)
 enum ViewMode: String { case walk, overview }
 
+/// 1인칭 조작 설정 (설정 › 3D 둘러보기 · 1인칭 화면 오른쪽 눈높이 바). 뷰어(JS) DV.setWalkOptions 의 인자
+struct WalkOptions: Encodable {
+    var scheme: String          // "A" = 드래그 둘러보기 · 두 손가락 걷기, "B" = 왼쪽 조이스틱 · 오른쪽 둘러보기
+    var eyeHeight: Double       // 발밑 바닥 위 눈높이 (m)
+    var eyeBar = true           // 1인칭에서 오른쪽 눈높이 바 자리의 터치를 뷰어가 바로 넘겨준다 (앱이 바를 그린다)
+    static let schemeKey = "walkScheme", eyeKey = "walkEyeHeight"
+    static var current: WalkOptions {
+        let d = UserDefaults.standard
+        return WalkOptions(scheme: d.string(forKey: schemeKey) == "B" ? "B" : "A",
+                           eyeHeight: (d.object(forKey: eyeKey) as? Double) ?? EyeHeightSlider.defaultHeight)
+    }
+}
+
 /// 매물 3D 공간에 배치한 내 가구 하나
 struct PlacedItem: Identifiable {
     let furniture: Furniture
@@ -95,6 +108,7 @@ final class SpaceViewerModel: ObservableObject {
     @Published var mode: ViewMode = .walk { didSet { viewer.call("setMode", mode.rawValue) } }
     @Published var overlay = true { didSet { viewer.call("setOverlay", overlay) } }
     @Published private(set) var loading: String? = "불러오는 중"
+    @Published private(set) var eyeAdjusting = false       // 눈높이 바를 만지는 중 (바를 진하게)
     @Published private(set) var progress: Double?
     @Published var error: String?
     @Published var toast: String?
@@ -109,6 +123,11 @@ final class SpaceViewerModel: ObservableObject {
     private(set) var objectsVersion: Int?
     /// 지금 화면에서 빠져 있는 가구 (입주 예상 상태일 때)
     private var removedIds: [String] = []
+    /// ‘가구 빼 보기’에서 고른 가구 (서버에 만들기 전 미리보기). 창을 닫아도 3D 와 충돌 판정에서 계속 빼 두고,
+    /// 다시 열면 고른 그대로 보인다. nil = 아직 안 골랐다. 지금 모습 ↔ 입주 예상을 바꾸면 버린다
+    @Published private(set) var previewRemovedIds: [String]?
+    /// 지금 3D 에서 빠져 있는 가구: 미리 빼 본 것, 없으면 보고 있는 입주 예상에서 빠진 것 (지금 모습이면 없음)
+    var currentRemovedIds: [String] { previewRemovedIds ?? removedIds }
     /// 열려다 실패한 입주 상태 (만들기 실패 · 삭제됨 · 내 것이 아님). 화면이 "입주 예상 보기" 대상을 다시 찾는 신호
     @Published private(set) var unavailableRoomStateId: String?
     private var loadGeneration = 0
@@ -143,6 +162,9 @@ final class SpaceViewerModel: ObservableObject {
     var selected: PlacedItem? { placed.first { $0.id == selectedId } }
     var isMovein: Bool { if case .movein = stateKind { return true } else { return false } }
     func describe(_ item: PlacedItem) -> String { CollisionChecker.describe(item.collisions, names: names) }
+
+    /// 1인칭 눈높이 바의 최대값: 천장 − 0.15 m (방 높이를 모르면 2.4 m 천장으로 본다)
+    var eyeHeightMax: Double { room.map { max(0.5, $0.ceilingY - $0.floorY - 0.15) } ?? 2.25 }
 
     /// 현재 시점의 처음 카메라 위치로 되돌린다 ("초기화")
     func resetView() { viewer.call("resetView") }
@@ -199,6 +221,12 @@ final class SpaceViewerModel: ObservableObject {
             self.room = room
             removedIds = removed
             objects = space.objects
+            // 미리 빼 본 가구는 장면을 다시 열어도(메시 대체판 · 점구름으로 바꿔 열 때 등) 계속 빼 둔다
+            if let ids = previewRemovedIds {
+                let keep = ids.filter { id in space.objects.contains { $0.objectId == id && $0.canRemove } }
+                previewRemovedIds = keep
+                self.room?.objects = space.objects.filter { !keep.contains($0.objectId) }
+            }
             names = Fmt.objectNames(space.objects)
             shots.reset()                               // 장면을 새로 여니 가구 사진도 새로 찍는다
             dimensionsText = Self.dimensionsText(space.roomDimensions, room)
@@ -240,9 +268,11 @@ final class SpaceViewerModel: ObservableObject {
             let ready = await viewer.waitUntilReady()
             if isStale() { return }
             guard ready else { throw ViewerError("3D 뷰어를 시작하지 못했습니다 (인터넷 연결 확인)") }
+            viewer.call("setWalkOptions", WalkOptions.current)
             viewer.call("loadScene", ScenePayload(meshUrl: meshURL, objectModels: objectModels,
                                                   splatUrl: splatURL, pointsUrl: pointsURL, room: RoomPayload(room),
-                                                  objects: space.objects, removed: removed, sceneRemoved: sceneRemoved,
+                                                  objects: space.objects, removed: previewRemovedIds ?? removed,
+                                                  sceneRemoved: sceneRemoved,
                                                   glass: room.glass))
             viewer.call("setMode", mode.rawValue)
             viewer.call("setOverlay", overlay)
@@ -330,6 +360,9 @@ final class SpaceViewerModel: ObservableObject {
             }
             Task { await load(keepPlaced: !placed.isEmpty) }      // 놓아 둔 가구가 있으면 그대로, 없으면 저장된 배치를 다시 받는다
         case .select(let id): selectedId = id
+        case .mode(let m):                          // 뷰어에서 두 번 탭으로 바꿈 (뷰어는 이미 바뀌어 있다)
+            if let v = ViewMode(rawValue: m), v != mode { mode = v }
+        case .eye(let phase, let fraction): eyeTouch(fraction, phase: phase)
         case .furnitureLoaded: pushStates()
         case .bounds(let lo, let hi):
             // 서버가 방 구조를 안 준 방: 뷰어가 방 메시 크기에서 잡은 범위로 바닥 · 천장 · 가구를 놓을 수 있는 범위를 정한다
@@ -348,6 +381,25 @@ final class SpaceViewerModel: ObservableObject {
             placed[i].yaw = Self.normalize(yaw)
             recheckAll()
         }
+    }
+
+    // MARK: - 눈높이 바
+
+    /// 뷰어가 알려 준 눈높이 바 위의 손가락 (0 = 아래 ~ 1 = 위). 바 눈금대로 눈높이를 정해 기기에 남기고(@AppStorage 가 바를 다시 그림)
+    /// 뷰어에 보낸다. 앱이 3D 위에 그린 바는 실기기에서 터치를 못 받아서 뷰어가 그 자리 터치를 대신 넘겨준다 (11.20)
+    func eyeTouch(_ fraction: Double, phase: String) {
+        guard phase == "began" || phase == "moved" else {
+            eyeAdjusting = false
+            return
+        }
+        eyeAdjusting = true
+        let h = EyeHeightSlider.snapped(EyeHeightSlider.height(at: fraction, top: eyeHeightMax))
+        let d = UserDefaults.standard
+        let old = (d.object(forKey: WalkOptions.eyeKey) as? Double) ?? EyeHeightSlider.defaultHeight
+        guard abs(h - old) > 0.0001 else { return }
+        if h == EyeHeightSlider.defaultHeight { UISelectionFeedbackGenerator().selectionChanged() }   // 기본값에 붙을 때 톡
+        d.set(h, forKey: WalkOptions.eyeKey)
+        viewer.call("setEyeHeight", h)
     }
 
     // MARK: - 가구 배치
@@ -465,9 +517,15 @@ final class SpaceViewerModel: ObservableObject {
         for o in objects { viewer.call("setObjectOwnership", o.objectId, o.ownershipType ?? "") }
     }
 
-    /// 가구 빼 보기에서 고른 가구를 3D 에서 미리 숨긴다. nil 이면 지금 상태대로 되돌린다
-    func previewRemoval(_ ids: [String]?) {
-        viewer.call("setRemovedObjects", ids ?? removedIds)
+    /// 가구 빼 보기에서 고른 가구를 3D 에서 숨기고 충돌 판정에서도 뺀다. 창을 닫아도 그대로 둔다 (다시 열어 고르면 바뀐다)
+    func previewRemoval(_ ids: [String]) {
+        previewRemovedIds = ids
+        viewer.call("setRemovedObjects", ids)
+        if var r = room {
+            r.objects = objects.filter { !ids.contains($0.objectId) }
+            room = r
+            recheckAll()
+        }
     }
 
     /// 가구 구분 · 버전만 다시 받는다 (씬과 배치한 가구는 그대로 둔다)
@@ -477,6 +535,7 @@ final class SpaceViewerModel: ObservableObject {
             if let old = spaceVersion, let new = space.spaceVersion, old != new {
                 // 그 사이 다시 촬영됨: 벽 · 씬부터 바뀌었으니 현재 모습으로 전부 다시 연다
                 stateKind = .current
+                previewRemovedIds = nil
                 await load()
                 return
             }
@@ -487,8 +546,17 @@ final class SpaceViewerModel: ObservableObject {
             for o in space.objects {
                 viewer.call("setObjectOwnership", o.objectId, o.ownershipType ?? "")
             }
+            if let ids = previewRemovedIds {
+                // 구분이 바뀌어 더는 뺄 수 없게 된 가구는 미리보기에서도 되돌린다
+                let keep = ids.filter { id in space.objects.contains { $0.objectId == id && $0.canRemove } }
+                if keep != ids {
+                    previewRemovedIds = keep
+                    viewer.call("setRemovedObjects", keep)
+                }
+            }
             if var r = room {
-                r.objects = space.objects.filter { !removedIds.contains($0.objectId) }
+                let hidden = Set(previewRemovedIds ?? removedIds)
+                r.objects = space.objects.filter { !hidden.contains($0.objectId) }
                 room = r
                 recheckAll()
             }
@@ -531,11 +599,13 @@ final class SpaceViewerModel: ObservableObject {
 
     func showRoomState(_ roomStateId: String) async {
         stateKind = .movein(roomStateId)
+        previewRemovedIds = nil                 // 서버가 만든 입주 예상으로 바꾸면 미리 빼 본 것은 버린다
         await load(keepPlaced: true)
     }
 
     func showCurrent() async {
         stateKind = .current
+        previewRemovedIds = nil
         await load(keepPlaced: true)
     }
 }

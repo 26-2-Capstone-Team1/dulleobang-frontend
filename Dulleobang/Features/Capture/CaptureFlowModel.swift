@@ -39,6 +39,8 @@ final class CaptureFlowModel: ObservableObject {
     @Published var phase: Phase = .ready
     /// 업로드 뒤 서버가 준 AI 작업 번호 (백엔드에 처리 상태를 물을 때 쓴다)
     @Published private(set) var jobId: String?
+    /// 업로드한 작업이 아직 대기열에 있음 (AI 가 손대기 전) → 취소 버튼
+    @Published private(set) var jobQueued = false
     @Published var stats = CaptureStats()
     @Published var notice: String?
     /// 정지를 눌렀는데 제자리에서만 찍었거나 바닥 · 천장이 덜 찍혔을 때 확인 (더 찍기 / 그대로 끝내기)
@@ -138,15 +140,32 @@ final class CaptureFlowModel: ObservableObject {
         }
     }
 
-    /// force = 제자리 경고를 보고도 "그대로 끝내기" 를 고름
-    /// wide = 끝낸 뒤 0.5× 광각 사진 단계로 (가구 경고에서 "끝내고 0.5× 광각으로 찍기")
     /// 화면 오른쪽 위 손전등 버튼
     func toggleTorch() { recorder?.toggleTorch() }
 
+    /// 가구 촬영을 목표(한 바퀴 + 위에서 내려다보기) 전에 끝낼 때 묻는 말 (그대로 끝내기 가능)
+    nonisolated static func orbitWarning(arcDeg: Int, topShots: Int, config: ObjectOrbitTracker.Config) -> StopWarning {
+        var lines = ["가구 둘레를 \(arcDeg)° 돌았고, 위에서 내려다본 사진이 \(topShots)장이에요."]
+        if Double(arcDeg) < config.enoughArcDeg {
+            lines.append("가구를 화면 가운데에 두고 한 바퀴를 다 돌면 3D 가 더 정확해져요. "
+                         + "벽에 붙어 더 못 돈다면 그대로 끝내도 돼요 (벽 쪽 깊이는 정확하지 않을 수 있어요).")
+        }
+        if topShots < config.topShotsWanted {
+            lines.append("폰을 높이 들어 위에서도 \(config.topShotsWanted)장쯤 내려다보면 더 좋아요.")
+        }
+        return StopWarning(title: "조금 더 찍으면 좋아요", message: lines.joined(separator: "\n"))
+    }
+
+    /// force = 제자리 경고를 보고도 "그대로 끝내기" 를 고름
+    /// wide = 끝낸 뒤 0.5× 광각 사진 단계로 (가구 경고에서 "끝내고 0.5× 광각으로 찍기")
     func stop(force: Bool = false, wide: Bool = false) {
         guard let recorder, phase == .recording else { return }
         guard recorder.frameCount >= minFrames else {
             notice = "프레임이 너무 적습니다 (\(recorder.frameCount)/\(minFrames)). 조금 더 촬영해 주세요"
+            return
+        }
+        if !force, kind == .furniture, !recorder.orbitDone {
+            stopWarning = Self.orbitWarning(arcDeg: recorder.orbitArcDeg, topShots: recorder.orbitTopShots, config: recorder.orbitConfig)
             return
         }
         if !force, kind == .room {
@@ -319,10 +338,27 @@ final class CaptureFlowModel: ObservableObject {
         self.jobId = jobId
         phase = .processing("업로드 완료 · AI 처리 대기 중")
         let job = try await JobAPI.wait(jobId) { [weak self] j in
-            let pct = j.percent.map { " \($0)%" } ?? ""
-            self?.phase = .processing("AI 처리 중 (\(j.status))\(pct)")
+            self?.jobQueued = j.isQueued
+            self?.phase = .processing(j.processingText)
         }
+        jobQueued = false
         phase = job.isDone ? .done : .failed(job.failureMessage ?? "AI 처리에 실패했습니다")
+    }
+
+    /// 대기열에 머문 작업 취소. 다음 상태 확인(3초 안)에서 '취소됨'으로 끝난다
+    func cancelJob() async {
+        guard let jobId else { return }
+        do {
+            try await JobAPI.cancel(jobId)
+            jobQueued = false
+            phase = .processing("작업을 취소하는 중…")
+        } catch {
+            if let e = error as? APIError, e.isMissingEndpoint {
+                notice = "지금은 앱에서 작업을 취소할 수 없어요"
+            } else {
+                notice = "작업을 취소하지 못했어요: \(error.userMessage)"
+            }
+        }
     }
 
     // MARK: 0.5× 광각 사진 (촬영을 마친 뒤)

@@ -15,6 +15,7 @@ struct ListingDetailView: View {
     @State private var actionError: String?
     @State private var viewer: ViewerRoute?
     @State private var showCapture = false
+    @State private var showSavedUpload = false          // (디버그) 기기에 남은 촬영본을 이 매물에 올리기
     @State private var showReport = false
     @State private var openingChat = false
     @State private var reloadToken = 0
@@ -52,6 +53,15 @@ struct ListingDetailView: View {
                         Image(systemName: "ellipsis")
                     }
                 }
+                #if DEBUG
+                if isOwner {            // 개발용: 다시 찍지 않고 기기에 남은 촬영본으로 실서버 처리를 시험
+                    Menu {
+                        Button("저장된 촬영본 올리기 (개발)", systemImage: "tray.and.arrow.up") { showSavedUpload = true }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                }
+                #endif
             }
         }
         .task(id: reloadToken) { await load() }
@@ -62,6 +72,9 @@ struct ListingDetailView: View {
         }
         .fullScreenCover(isPresented: $showCapture, onDismiss: { reloadToken += 1 }) {
             CaptureFlowView(target: .listing(listingId))
+        }
+        .sheet(isPresented: $showSavedUpload, onDismiss: { reloadToken += 1 }) {
+            SavedCaptureUploadView(listingId: listingId)
         }
         .sheet(isPresented: $showReport) {
             ReportSheet(listingId: listingId).presentationDetents([.large])
@@ -253,8 +266,7 @@ struct ListingDetailView: View {
         let f = room.footprint                                  // 벽으로 잰 크기가 있으면 그것 (서버 값은 축에 맞춘 범위일 수 있다)
         let w = f?.width ?? d?.width ?? room.width, dp = f?.depth ?? d?.depth ?? room.depth
         let h = d?.height ?? (room.ceilingY - room.floorY)
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("LiDAR 실측").font(.caption.weight(.bold)).foregroundStyle(DB.accent)
+        return VStack(alignment: .leading, spacing: 2) {      // 'LiDAR 실측' 은 가격 위 표시에 이미 있어 여기서는 뺐다 (11.22)
             Text(String(format: "%.2f × %.2f m", w, dp)).font(.title3.weight(.heavy)).foregroundStyle(DB.ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
             Text("층고 \(Fmt.m(h)) · \(Fmt.area(f?.area ?? d?.area ?? w * dp))").font(.caption).foregroundStyle(DB.sub)
@@ -266,8 +278,8 @@ struct ListingDetailView: View {
 
     private var progressText: String {
         guard let j = job else { return "3D 생성 대기 중" }
-        let pct = j.percent.map { " \($0)%" } ?? ""
-        return "3D 생성 중 · \(j.status)\(pct)"
+        if j.isQueued { return "3D 생성 대기 중" }
+        return "3D 생성 중" + (j.percent.map { " \($0)%" } ?? "")       // 서버 상태 이름(RUNNING …)을 그대로 보여 주던 것
     }
 
     private func agentRow(_ a: AgentSummary) -> some View {

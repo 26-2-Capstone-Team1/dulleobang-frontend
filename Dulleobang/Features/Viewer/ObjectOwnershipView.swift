@@ -2,7 +2,8 @@ import SwiftUI
 
 // 입주 상태 (명세 v1 방식)
 //  - 가구 구분: 매물을 올린 중개사가 인식된 가구마다 "개인 가구(이사 때 빠짐) / 임대 옵션(남음)" 을 정한다 → ObjectOwnershipView
-//  - 가구 빼 보기: 매물을 보는 사람(임차인 · 중개사)이 개인 가구 중 뺄 것을 골라 "나만 보는" 입주 상태를 만든다 → RoomStateCreateView
+//  - 가구 빼 보기: 매물을 보는 사람(임차인 · 중개사)이 개인 가구를 하나씩 켜고 꺼서 3D 에서 빼 본다 → FurnitureRemovalView
+//    (서버에 입주 상태를 만들지 않는다, 11.20. 예전에 만든 입주 상태는 "입주 예상 보기"로 열 수 있다)
 //  입주 상태는 매물에 붙지 않고 만든 사람만 볼 수 있다. 다른 사람이 만든 입주 상태는 보이지 않는다.
 
 /// 중개사(매물 등록자): 가구 구분만 한다.  PATCH /listings/{id}/objects {objects:[{objectId, ownershipType}]}
@@ -10,37 +11,43 @@ struct ObjectOwnershipView: View {
     let listingId: String
     let objectsVersion: Int?                            // 연 시점의 구분 버전 (If-Match)
     let onPreview: (String, String?) -> Void            // 3D 뷰어 색 미리보기
-    let onSaved: () -> Void
+    let onSaved: (String) -> Void                       // 저장 결과 문구 (토스트)
     let onStale: (String) -> Void                       // 그 사이 다른 곳에서 구분이 바뀜(412) → 닫고 새로 불러온다
     let names: [String: String]                         // 가구 이름 (같은 이름이 둘이면 번호: 수납장 1 · 수납장 2)
     @ObservedObject var shots: ObjectShots              // 가구마다 방 안에서 비춘 그림
 
     @State private var objects: [SceneObject]
+    /// 개인 가구로 정한 가구를 내 가구에도 넣기 (내가 쓰는 가구를 촬영한 경우. 인증 중개사의 매물이면 처음엔 끔)
+    @State private var addToMine: Bool
     @State private var saving = false
     @State private var error: String?
     @State private var zoom: ShotZoom?
     @Environment(\.dismiss) private var dismiss
 
     init(listingId: String, objects: [SceneObject], objectsVersion: Int?,
-         names: [String: String], shots: ObjectShots,
-         onPreview: @escaping (String, String?) -> Void, onSaved: @escaping () -> Void,
+         names: [String: String], shots: ObjectShots, addToMineByDefault: Bool = true,
+         onPreview: @escaping (String, String?) -> Void, onSaved: @escaping (String) -> Void,
          onStale: @escaping (String) -> Void) {
         self.listingId = listingId
+        _addToMine = State(initialValue: addToMineByDefault)
         self.objectsVersion = objectsVersion
         self.names = names
         _shots = ObservedObject(wrappedValue: shots)
         self.onPreview = onPreview
         self.onSaved = onSaved
         self.onStale = onStale
-        // 서버가 미분류를 "UNKNOWN" 으로 주든 null 로 주든 화면에서는 nil(미분류)로 다룬다
-        _objects = State(initialValue: objects.map { o in
+        // 서버가 미분류를 "UNKNOWN" 으로 주든 null 로 주든 화면에서는 nil(미분류)로 다룬다.
+        // 고를 수 없는 고정 설비는 목록 맨 아래로 (나머지는 3D 라벨 번호 순서 그대로)
+        let all = objects.map { o in
             var o = o
             if o.isUnclassified { o.ownershipType = nil }
             return o
-        })
+        }
+        _objects = State(initialValue: all.filter { !$0.isFixture } + all.filter(\.isFixture))
     }
 
-    private var unclassified: Int { objects.filter(\.isUnclassified).count }
+    /// 고정 설비는 구분을 못 바꾸므로 미분류로 세지 않는다
+    private var unclassified: Int { objects.filter { $0.isUnclassified && !$0.isFixture }.count }
 
     var body: some View {
         NavigationStack {
@@ -56,17 +63,24 @@ struct ObjectOwnershipView: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            Picker("구분", selection: $obj.ownershipType) {
-                                Text("미분류").tag(String?.none)
-                                Text("개인 가구 (빠짐)").tag(String?.some("PERSONAL"))
-                                Text("임대 옵션 (남음)").tag(String?.some("RENTAL_OPTION"))
-                            }
-                            .pickerStyle(.segmented)
-                            .disabled(saving)
-                            .onChange(of: obj.ownershipType) { _, new in onPreview(obj.objectId, new) }
-                            if obj.isFixture && obj.isPersonal {
-                                Text("고정 설비라서 개인 가구로 정해도 뺄 수 없습니다")
-                                    .font(.caption).foregroundStyle(.orange)
+                            if obj.isFixture {
+                                // 서버가 뺄 수 없다고 정한 가구(고정 설비): 무엇으로 정해도 남으므로 고르지 못하게 고정한다
+                                Label("고정 설비 · 입주할 때도 그대로 남아요", systemImage: "lock.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                            } else {
+                                Picker("구분", selection: $obj.ownershipType) {
+                                    Text("미분류").tag(String?.none)
+                                    Text("개인 가구 (빠짐)").tag(String?.some("PERSONAL"))
+                                    Text("임대 옵션 (남음)").tag(String?.some("RENTAL_OPTION"))
+                                }
+                                .pickerStyle(.segmented)
+                                .disabled(saving)
+                                .onChange(of: obj.ownershipType) { _, new in onPreview(obj.objectId, new) }
                             }
                         }
                         .padding(.vertical, 4)
@@ -74,7 +88,14 @@ struct ObjectOwnershipView: View {
                 } header: {
                     Text("인식된 가구 \(objects.count)개")
                 } footer: {
-                    Text("개인 가구로 정한 가구는 매물을 보는 사람이 ‘가구 빼 보기’에서 빼 볼 수 있습니다. 임대 옵션과 미분류 가구는 입주할 때도 그대로 남는 것으로 보여요.")
+                    Text("개인 가구로 정한 가구는 매물을 보는 사람이 ‘가구 빼 보기’에서 빼 볼 수 있습니다. 임대 옵션과 미분류 가구는 입주할 때도 그대로 남는 것으로 보여요. 고정 설비(서버가 뺄 수 없다고 정한 가구)는 구분을 바꿀 수 없습니다.")
+                }
+
+                Section {
+                    Toggle("개인 가구를 내 가구에도 넣기", isOn: $addToMine)
+                        .tint(DB.accent)
+                } footer: {
+                    Text("내가 쓰는 가구를 개인 가구로 정해 저장하면 내 가구에도 들어가서, 다른 매물에 실제 크기로 놓아 볼 수 있어요. 전 세입자의 가구를 구분할 때는 끄세요.")
                 }
 
                 Section {
@@ -107,6 +128,20 @@ struct ObjectOwnershipView: View {
         if let image = shots.images[o.objectId] { zoom = ShotZoom(id: o.objectId, name: name(o), image: image) }
     }
 
+    /// 구분을 저장한 뒤: 켜 두었으면 개인 가구(고정 설비 제외)를 내 가구로 가져온다. 결과는 토스트 문구로
+    private func addPersonalToMine() async -> String {
+        let mine = objects.filter(\.canRemove)
+        guard addToMine, !mine.isEmpty else { return "가구 구분을 저장했습니다" }
+        do {
+            try await FurnitureAPI.importFromSpace(listingId: listingId, objects: mine, names: names)
+            return "가구 구분을 저장했고, 개인 가구 \(mine.count)개를 내 가구에 넣었습니다"
+        } catch let e as APIError where [404, 405, 501].contains(e.status) {
+            return "가구 구분은 저장했어요. 내 가구에 넣는 기능은 아직 서버에 없어요"
+        } catch {
+            return "가구 구분은 저장했어요. 내 가구에는 넣지 못했습니다 (\(error.userMessage))"
+        }
+    }
+
     private func save() async {
         saving = true
         defer { saving = false }
@@ -114,7 +149,7 @@ struct ObjectOwnershipView: View {
             try await ListingAPI.patchObjects(listingId, objects.map {
                 .init(objectId: $0.objectId, ownershipType: $0.ownershipType ?? "UNKNOWN")
             }, objectsVersion: objectsVersion)
-            onSaved()
+            onSaved(await addPersonalToMine())
             dismiss()
         } catch let e as APIError where e.status == 412 {
             // 다른 기기에서 먼저 구분을 바꿈: 덮어쓰지 않고 닫은 뒤 새로 불러온다
@@ -127,50 +162,35 @@ struct ObjectOwnershipView: View {
     }
 }
 
-/// 가구 빼 보기: 개인 가구 중 뺄 것을 골라 나만 보는 입주 상태를 만든다.
-///   POST /listings/{id}/room-states {sourceSpaceVersion, sourceObjectsVersion, removedObjectIds} → GET /ai-jobs/{jobId} 폴링
-struct RoomStateCreateView: View {
-    let listingId: String
+/// 가구 빼 보기: 전 세입자의 개인 가구를 하나씩 켜고 끈다 (켜짐 = 방에 있음, 꺼짐 = 3D 에서 뺀다, 11.20).
+/// 서버에 보내지 않고 이 기기의 3D 에서만 바꿔 본다. 스캔(리콘)에는 가구가 모두 들어 있으므로 처음에는 모두 켜져 있고,
+/// 창을 닫아도 끈 가구는 계속 빠져 있다 (다시 열면 끈 그대로)
+struct FurnitureRemovalView: View {
     let objects: [SceneObject]
-    let spaceVersion: Int?
-    let objectsVersion: Int?
-    let onPreview: ([String]?) -> Void                  // 고른 가구를 3D 에서 미리 숨긴다 (nil = 원래대로)
-    let onCreated: (String) -> Void                     // 서버가 받은 직후의 roomStateId (아직 만드는 중)
-    let onReady: (String) -> Void                       // 완성된 roomStateId
-    let onStale: (String) -> Void                       // 그 사이 구분 · 공간이 바뀜(409) → 뷰어가 다시 불러온다
     let names: [String: String]
     @ObservedObject var shots: ObjectShots
+    let onChange: ([String]) -> Void                    // 끈(뺀) 가구 → 3D 에서 숨긴다
 
     @State private var zoom: ShotZoom?
-    @State private var selected: Set<String>
-    @State private var phase: Phase = .editing
-    @State private var error: String?
-    @State private var submitTask: Task<Void, Never>?
-    @State private var finished = false
-    @Environment(\.dismiss) private var dismiss
+    @State private var off: Set<String>
 
-    enum Phase: Equatable { case editing, sending, processing(String) }
-
-    init(listingId: String, objects: [SceneObject], spaceVersion: Int?, objectsVersion: Int?,
-         names: [String: String], shots: ObjectShots,
-         onPreview: @escaping ([String]?) -> Void, onCreated: @escaping (String) -> Void,
-         onReady: @escaping (String) -> Void, onStale: @escaping (String) -> Void) {
-        self.listingId = listingId
+    /// removed: 지금 3D 에서 빠져 있는 가구 (지난번에 끈 것 · 보고 있는 입주 예상에서 빠진 것). 처음이면 없음 → 모두 켜짐
+    init(objects: [SceneObject], removed: [String], names: [String: String], shots: ObjectShots,
+         onChange: @escaping ([String]) -> Void) {
+        self.objects = objects
         self.names = names
         _shots = ObservedObject(wrappedValue: shots)
-        self.objects = objects
-        self.spaceVersion = spaceVersion
-        self.objectsVersion = objectsVersion
-        self.onPreview = onPreview
-        self.onCreated = onCreated
-        self.onReady = onReady
-        self.onStale = onStale
-        _selected = State(initialValue: Set(objects.filter(\.canRemove).map(\.objectId)))    // 처음엔 개인 가구 전부
+        self.onChange = onChange
+        _off = State(initialValue: Set(objects.filter(\.canRemove).map(\.objectId).filter(removed.contains)))
     }
 
     private var removable: [SceneObject] { objects.filter(\.canRemove) }
-    private var staying: [SceneObject] { objects.filter { !$0.canRemove } }
-    private var chosenIds: [String] { removable.map(\.objectId).filter { selected.contains($0) } }
+    /// 그대로 남는 가구. 고정 설비는 맨 아래로
+    private var staying: [SceneObject] {
+        let s = objects.filter { !$0.canRemove }
+        return s.filter { !$0.isFixture } + s.filter(\.isFixture)
+    }
+    private var offIds: [String] { removable.map(\.objectId).filter { off.contains($0) } }
 
     var body: some View {
         NavigationStack {
@@ -184,30 +204,23 @@ struct RoomStateCreateView: View {
                     Section {
                         ForEach(removable) { o in
                             HStack(spacing: 12) {
-                                ObjectShotThumb(image: shots.images[o.objectId]) { showZoom(o) }     // 사진을 누르면 크게 (고르기는 오른쪽)
-                                Button {
-                                    if selected.contains(o.objectId) { selected.remove(o.objectId) } else { selected.insert(o.objectId) }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(name(o)).font(.subheadline.weight(.semibold))
-                                            Text(Fmt.dims(o.dimensions)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                        }
-                                        Spacer(minLength: 0)
-                                        Image(systemName: selected.contains(o.objectId) ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selected.contains(o.objectId) ? DB.accent : Color.secondary)
-                                            .font(.title3)
-                                    }
-                                    .contentShape(Rectangle())
+                                ObjectShotThumb(image: shots.images[o.objectId]) { showZoom(o) }     // 사진을 누르면 크게
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(name(o)).font(.subheadline.weight(.semibold))
+                                    Text(Fmt.dims(o.dimensions)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(phase != .editing)
+                                Spacer(minLength: 0)
+                                Toggle(name(o), isOn: Binding(
+                                    get: { !off.contains(o.objectId) },
+                                    set: { on in if on { off.remove(o.objectId) } else { off.insert(o.objectId) } }))
+                                    .labelsHidden()
+                                    .tint(DB.accent)
                             }
                         }
                     } header: {
-                        Text("뺄 가구 (전 세입자의 개인 가구)")
+                        Text("전 세입자의 개인 가구")
                     } footer: {
-                        Text("고른 가구를 AI 가 지우고 그 자리를 빈 공간으로 채웁니다. 만든 입주 예상 공간은 나만 볼 수 있어요.")
+                        Text("끄면 그 가구가 3D 에서 빠지고, 다시 켜면 돌아옵니다. 창을 닫아도 끈 그대로예요.")
                     }
                 }
 
@@ -225,41 +238,11 @@ struct RoomStateCreateView: View {
                         Text("그대로 남는 가구")
                     }
                 }
-
-                if !removable.isEmpty {
-                    Section {
-                        Button {
-                            submitTask = Task { await submit() }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                switch phase {
-                                case .editing: Text("\(chosenIds.count)개 빼고 입주 예상 공간 만들기")
-                                case .sending: ProgressView()
-                                case .processing(let msg): HStack { ProgressView(); Text(msg) }
-                                }
-                                Spacer()
-                            }
-                        }
-                        .disabled(phase != .editing || chosenIds.isEmpty)
-                        if chosenIds.isEmpty {
-                            Text("뺄 가구를 하나 이상 골라 주세요").font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                }
             }
             .navigationTitle("가구 빼 보기")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } } }
-            .errorAlert($error)
             .sheet(item: $zoom) { z in ObjectShotZoomView(zoom: z) }
-            .onAppear { onPreview(chosenIds) }
-            .onChange(of: selected) { _, _ in onPreview(chosenIds) }
-        }
-        .interactiveDismissDisabled(phase != .editing)     // 만드는 중에는 쓸어내려 닫지 않게 (닫기 버튼은 됨)
-        .onDisappear {
-            submitTask?.cancel()           // 닫으면 폴링만 멈춘다 (서버 작업은 계속되고, 다음에 열 때 목록에서 찾는다)
-            if !finished { onPreview(nil) }
+            .onChange(of: off) { _, _ in onChange(offIds) }     // 여는 것만으로는 3D 를 바꾸지 않는다
         }
     }
 
@@ -270,38 +253,9 @@ struct RoomStateCreateView: View {
     }
 
     private static func reason(_ o: SceneObject) -> String {
-        if o.isPersonal { return "고정 설비" }
+        if o.isFixture { return "고정 설비" }
         if o.isRentalOption { return "임대 옵션" }
         return "미분류"
-    }
-
-    private func submit() async {
-        phase = .sending
-        do {
-            let acc = try await ListingAPI.createRoomState(listingId, removed: chosenIds,
-                                                           spaceVersion: spaceVersion, objectsVersion: objectsVersion)
-            if let rsId = acc.roomStateId { onCreated(rsId) }
-            phase = .processing("가구 빼는 중")
-            let job = try await JobAPI.wait(acc.jobId) { j in
-                phase = .processing("AI 처리 중\(j.percent.map { " \($0)%" } ?? "")")
-            }
-            guard job.isDone else { throw ViewerError(job.failureMessage ?? "입주 예상 공간을 만들지 못했습니다") }
-            guard let rsId = acc.roomStateId ?? job.roomStateId else {
-                throw ViewerError("완료됐지만 roomStateId 를 받지 못했습니다 (백엔드 응답 확인)")
-            }
-            try Task.checkCancellation()
-            finished = true
-            onReady(rsId)
-            dismiss()
-        } catch let e as APIError where e.status == 409 {
-            // 중개사가 그 사이 구분을 바꿨거나 공간을 다시 촬영함: 목록이 낡았으니 닫고 새로 불러온다
-            onStale(e.serverMessage ?? "가구 구분이 바뀌었습니다. 새로 불러온 뒤 다시 골라 주세요")
-            dismiss()
-        } catch {
-            if error.isCancellation { return }
-            self.error = error.userMessage
-            phase = .editing
-        }
     }
 }
 

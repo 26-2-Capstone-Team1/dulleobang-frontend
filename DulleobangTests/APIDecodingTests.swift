@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Dulleobang
 
@@ -75,6 +76,229 @@ final class APIDecodingTests: XCTestCase {
         XCTAssertEqual(blank.phoneMeshCandidates, ["/a.glb", "/b.glb"])
         let none = try decode(SpaceResponse.self, #"{"pointsUri": "/p.ply", "objects": []}"#)
         XCTAssertEqual(none.phoneMeshCandidates, [])
+    }
+
+    /// 사진으로 가구 만들기 상태: 백엔드 연결 전이라 이름이 조금 달라도 읽는다
+    func testSam3DJobDecodesLooseShapes() throws {
+        let a = try decode(Sam3DJob.self, #"{"id": 42, "state": "running", "percent": 37.4}"#)
+        XCTAssertEqual(a.jobId, "42")
+        XCTAssertFalse(a.isDone)
+        XCTAssertFalse(a.isFailed)
+        XCTAssertEqual(a.percent, 37)
+        let b = try decode(Sam3DJob.self, #"{"jobId": "j-1", "status": "COMPLETED", "studioJobId": "studio-9", "modelUrl": "https://x/y.glb"}"#)
+        XCTAssertTrue(b.isDone)
+        XCTAssertEqual(b.importId, "studio-9")                 // 저장에는 스튜디오 작업 번호를 넘긴다
+        XCTAssertEqual(b.modelUri, "https://x/y.glb")
+        let c = try decode(Sam3DJob.self, #"{"jobId": 7, "status": "FAILED", "errorMessage": "가구를 찾지 못했습니다"}"#)
+        XCTAssertTrue(c.isFailed)
+        XCTAssertEqual(c.importId, "7")
+        XCTAssertEqual(c.message, "가구를 찾지 못했습니다")
+        XCTAssertTrue(Furniture(furnitureId: "1", name: nil, category: "desk", status: "READY", modelUri: "m.glb",
+                                dimensions: Dimensions(width: 1, height: 1, depth: 1), boundingBox: nil,
+                                collisionMeshUri: nil, thumbnailUri: nil).isReady, "명세 v1 의 READY 도 완료")
+    }
+
+    /// 이케아 카탈로그: 명세 목록 형식 {items, page} · AssetRef 썸네일 · 상세의 model. 못 읽는 항목 하나는 건너뛴다
+    func testCatalogPageAndItemDecode() throws {
+        let json = #"""
+        {"items": [
+           {"catalogId": "ikea-10000001", "brand": "IKEA", "article": "100.000.01", "name": "TÅGET 암체어", "category": "CHAIR",
+            "dimensions": {"width": 0.68, "height": 1.0, "depth": 0.82},
+            "thumbnail": {"fileId": "f1", "contentType": "image/jpeg", "byteSize": 1234, "sha256": "ab", "format": "JPEG",
+                          "url": "https://storage.example/f1.jpg?sig=1", "urlExpiresAt": "2026-11-20T12:15:00Z"},
+            "sourceUrl": "https://www.example.com/p/taget"},
+           {"brand": "IKEA", "name": "번호 없는 항목"}],
+         "page": {"nextCursor": "c2", "hasNext": true}}
+        """#
+        let page = try decode(CatalogPage.self, json)
+        XCTAssertEqual(page.items.count, 1, "번호 없는 항목은 건너뛴다")
+        XCTAssertEqual(page.nextCursor, "c2")
+        let chair = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(chair.kind, "chair")
+        XCTAssertEqual(chair.thumbnailUri, "https://storage.example/f1.jpg?sig=1")
+        XCTAssertEqual(chair.dimensions, Dimensions(width: 0.68, height: 1.0, depth: 0.82))
+        XCTAssertNotNil(chair.sourceLink)
+        XCTAssertEqual(CatalogText.size(try XCTUnwrap(chair.dimensions)), "68 × 82 × 100 cm")
+
+        let last = try decode(CatalogPage.self, #"{"items": [], "page": {"nextCursor": "c3", "hasNext": false}}"#)
+        XCTAssertNil(last.nextCursor, "hasNext 가 false 면 더 받지 않는다")
+        XCTAssertEqual(try decode(CatalogPage.self, #"[{"catalogId": 5, "name": "선반"}]"#).items.first?.catalogId, "5")
+
+        let detail = #"""
+        {"catalogId": "ikea-2", "name": "HYLLA 선반장", "category": "SHELF",
+         "model": {"modelAsset": {"fileId": "m1", "url": "https://storage.example/m1.glb"}, "collisionAsset": {"fileId": "c1"},
+                   "dimensions": {"width": 0.77, "height": 1.47, "depth": 0.39}, "quality": {"score": 0.9}, "modelVersion": 1}}
+        """#
+        let item = try decode(CatalogItem.self, detail)
+        XCTAssertEqual(item.kind, "storage")
+        XCTAssertEqual(item.model?.modelUri, "https://storage.example/m1.glb")
+        XCTAssertEqual(item.model?.collisionAsset?.uri, "asset:c1")
+        XCTAssertEqual(item.dimensions?.height, 1.47, "목록 치수가 없으면 모델 치수")
+    }
+
+    /// 명세 형식 가구(model.modelAsset · AssetRef)도 앱 형식(modelUri)처럼 배치에 쓴다. 종류는 대소문자 상관없이 앱 종류로
+    func testFurnitureDecodesSpecModelShape() throws {
+        let spec = #"""
+        {"furnitureId": 77, "name": "TÅGET 암체어", "category": "CHAIR", "status": "READY",
+         "thumbnail": {"fileId": "p1", "url": "https://storage.example/p1.jpg"},
+         "model": {"modelAsset": {"fileId": "m1", "contentType": "model/gltf-binary", "url": "https://storage.example/m1.glb"},
+                   "collisionAsset": {"fileId": "c1", "url": "https://storage.example/c1.glb"},
+                   "dimensions": {"width": 0.68, "height": 1.0, "depth": 0.82},
+                   "boundingBox": {"min": {"x": -0.34, "y": 0, "z": -0.41}, "max": {"x": 0.34, "y": 1.0, "z": 0.41}},
+                   "quality": "HIGH", "modelVersion": 1, "createdAt": "2026-11-20T00:00:00Z"}}
+        """#
+        let f = try decode(Furniture.self, spec)
+        XCTAssertEqual(f.furnitureId, "77")
+        XCTAssertEqual(f.modelUri, "https://storage.example/m1.glb")
+        XCTAssertEqual(f.collisionMeshUri, "https://storage.example/c1.glb")
+        XCTAssertEqual(f.thumbnailUri, "https://storage.example/p1.jpg")
+        XCTAssertEqual(f.dimensions, Dimensions(width: 0.68, height: 1.0, depth: 0.82))
+        XCTAssertNotNil(f.boundingBox)
+        XCTAssertTrue(f.isReady, "READY + 모델 + 치수 → 바로 배치")
+        let flat = String(decoding: try JSONEncoder().encode(f), as: UTF8.self)
+        XCTAssertEqual(try decode(Furniture.self, flat), f, "데모 저장소에 평평한 앱 형식으로 써도 같다")
+
+        let noURL = try decode(Furniture.self, #"""
+        {"furnitureId": "f2", "status": "READY", "model": {"modelAsset": {"fileId": "m2"}, "dimensions": {"width": 1, "height": 1, "depth": 1}}}
+        """#)
+        XCTAssertEqual(noURL.modelUri, "asset:m2", "url 이 없으면 열 때 다운로드 주소를 받는다")
+        let app = try decode(Furniture.self, #"""
+        {"furnitureId": "f7", "category": "bed", "status": "COMPLETED", "modelUri": "https://x/f.glb", "dimensions": {"width": 1.1, "height": 0.45, "depth": 2.0}}
+        """#)
+        XCTAssertEqual(app.modelUri, "https://x/f.glb")
+        XCTAssertTrue(app.isReady)
+
+        XCTAssertEqual(Furniture.kind("WARDROBE"), "closet")
+        XCTAssertEqual(Furniture.kind("SHELF"), "storage")
+        XCTAssertEqual(Furniture.kind("STORAGE"), "storage")
+        XCTAssertEqual(Furniture.kind("TABLE"), "desk")
+        XCTAssertEqual(Furniture.kind("bed"), "bed")
+        XCTAssertEqual(Furniture.kind("TV"), "other")
+        XCTAssertEqual(Furniture.kind(nil), "other")
+        XCTAssertEqual(FurnitureRegisterView.icon("CHAIR"), "chair")
+    }
+
+    /// 웹에서 가져오기: 붙여 넣은 글에서 링크 · 이케아 품번을 읽고, 카탈로그에서 카탈로그 번호 · 품번 · 상품 주소로 찾는다.
+    /// 다른 쇼핑몰 링크는 못 찾으면 nil (→ 상품 사진으로 3D 만들기). 상품 이름 꼬리 떼기 · 종류 짐작
+    func testWebLinkParsingAndMatching() throws {
+        let shared = "TÅGET 타게트 암체어, 라이트베이지 https://www.ikea.com/kr/ko/p/taget-armchair-light-beige-s10000001/?utm_source=app"
+        let url = try XCTUnwrap(WebFurnitureLink.firstURL(in: shared))
+        XCTAssertEqual(url.host, "www.ikea.com")
+        let combo = try XCTUnwrap(WebFurnitureLink.article(in: shared, url: url))
+        XCTAssertEqual(combo, WebFurnitureLink.Article(digits: "10000001", combo: true))
+        XCTAssertEqual(combo.catalogIds.first, "ikea-s10000001", "링크에 적힌 모양(s 붙음)을 먼저 물어본다")
+        let plainURL = try XCTUnwrap(WebFurnitureLink.firstURL(in: "www.ikea.com/kr/ko/p/hylla-shelf-unit-white-20000002"))
+        XCTAssertEqual(WebFurnitureLink.article(in: "", url: plainURL), WebFurnitureLink.Article(digits: "20000002", combo: false))
+        XCTAssertEqual(WebFurnitureLink.article(in: "품번 300.000.03 서랍장", url: nil)?.digits, "30000003")
+        XCTAssertNil(WebFurnitureLink.firstURL(in: "링크 없음"))
+
+        let items = [
+            CatalogItem(catalogId: "ikea-s10000001", brand: "IKEA", article: "s100.000.01", name: "TÅGET 암체어", category: "CHAIR"),
+            CatalogItem(catalogId: "ikea-20000002", brand: "IKEA", article: "200.000.02", name: "HYLLA 선반장", category: "SHELF"),
+            CatalogItem(catalogId: "shop-7", brand: "다른가구", name: "원목 식탁", category: "TABLE",
+                        sourceUrl: "https://shop.example.com/products/7"),
+        ]
+        XCTAssertEqual(WebFurnitureLink.match(url: url, article: combo, in: items)?.catalogId, "ikea-s10000001")
+        XCTAssertEqual(WebFurnitureLink.match(url: plainURL, article: WebFurnitureLink.article(in: "", url: plainURL), in: items)?.catalogId,
+                       "ikea-20000002")
+        let other = try XCTUnwrap(URL(string: "http://SHOP.example.com/products/7/?from=share#top"))
+        XCTAssertEqual(WebFurnitureLink.match(url: other, article: nil, in: items)?.catalogId, "shop-7", "주소는 쿼리 · # · 끝 / · 대소문자 무시")
+        let unknown = try XCTUnwrap(URL(string: "https://store.example.org/item/123"))
+        XCTAssertNil(WebFurnitureLink.match(url: unknown, article: nil, in: items), "카탈로그에 없는 쇼핑몰 상품 → 사진으로 3D 만들기")
+
+        XCTAssertEqual(WebFurnitureLink.cleanTitle("HYLLA 휠라 선반유닛 - 화이트 77x147 cm - IKEA"), "HYLLA 휠라 선반유닛 - 화이트 77x147 cm")
+        XCTAssertEqual(WebFurnitureLink.cleanTitle("원목 식탁 4인용 | 다른가구 쇼핑몰"), "원목 식탁 4인용")
+        XCTAssertEqual(WebFurnitureLink.cleanTitle("[특가~11/23]미나 라운드 식탁의자 (1개입) | 한샘몰"), "미나 라운드 식탁의자 (1개입)")
+        XCTAssertEqual(WebFurnitureLink.guessKind("미나 라운드 식탁의자"), "chair", "식탁의자는 의자")
+        XCTAssertEqual(WebFurnitureLink.guessKind("TÅGET 암체어 - IKEA"), "sofa")
+        XCTAssertEqual(WebFurnitureLink.guessKind("원목 식탁 4인용"), "desk")
+        XCTAssertEqual(WebFurnitureLink.guessKind("사무용 의자"), "chair")
+        XCTAssertEqual(WebFurnitureLink.guessKind("3단 서랍장"), "storage")
+        XCTAssertEqual(WebFurnitureLink.guessKind("무드등"), "other")
+    }
+
+    /// AI 작업 상태 말 · 대기열 3시간 초과 실패 문구 (백엔드 11.20: 가구 촬영 처리 워커가 아직 없어 QUEUED 에 머묾)
+    func testJobQueueStatesAndTimeoutMessage() throws {
+        let queued = try decode(AIJob.self, #"{"jobId": "e2407601", "status": "QUEUED", "progress": 0}"#)
+        XCTAssertTrue(queued.isQueued)
+        XCTAssertFalse(queued.isFailed)
+        XCTAssertEqual(queued.statusLabel, "대기 중")
+        XCTAssertEqual(queued.processingText, "AI 처리 대기 중")
+        let running = try decode(AIJob.self, #"{"jobId": "r1", "status": "RUNNING", "progress": 40}"#)
+        XCTAssertEqual(running.processingText, "AI 처리 중 40%", "'AI 처리 처리 중' 으로 겹쳐 나오지 않는다")
+        let timedOut = try decode(AIJob.self, #"{"jobId": "9ebf7faa", "status": "FAILED", "message": "AI queue wait exceeded 180 minutes."}"#)
+        XCTAssertTrue(timedOut.isFailed)
+        XCTAssertEqual(timedOut.failureMessage, ServerErrorText.queueTimeout)
+        let other = try decode(AIJob.self, #"{"jobId": "x", "status": "FAILED", "message": "다른 이유"}"#)
+        XCTAssertEqual(other.failureMessage, "다른 이유")
+        XCTAssertEqual(try decode(Furniture.self, #"{"furnitureId": "f1", "status": "QUEUED", "activeJobId": "e2407601"}"#).activeJobId, "e2407601")
+    }
+
+    /// 사진 속 가구를 붓으로 칠하기(마스크 · 칠한 범위, 지우개) · 크기 입력
+    func testPhotoBrushMaskAndSizeInput() throws {
+        let size = CGSize(width: 400, height: 200)
+        // 가로 0.25~0.5, 세로 0.5 를 반지름 0.05(가로 대비 = 20 px)로 칠함 → 가로 0.2~0.55 · 세로 0.4~0.6
+        var strokes = [BrushStroke(points: [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.5, y: 0.5)], radius: 0.05)]
+        let painted = try XCTUnwrap(BrushMask.coverage(strokes, imageSize: size))
+        XCTAssertEqual(painted.bounds.minX, 0.2, accuracy: 0.02)
+        XCTAssertEqual(painted.bounds.maxX, 0.55, accuracy: 0.02)
+        XCTAssertEqual(painted.bounds.minY, 0.4, accuracy: 0.03)
+        XCTAssertEqual(painted.bounds.maxY, 0.6, accuracy: 0.03)
+        // 오른쪽 끝을 지우개로 지우면 범위가 줄어든다
+        strokes.append(BrushStroke(points: [CGPoint(x: 0.5, y: 0.5)], radius: 0.08, erase: true))
+        let cut = try XCTUnwrap(BrushMask.coverage(strokes, imageSize: size))
+        XCTAssertLessThan(cut.bounds.maxX, 0.45)
+        XCTAssertLessThan(cut.fraction, painted.fraction)
+        XCTAssertNil(BrushMask.coverage([BrushStroke(points: [CGPoint(x: 0.5, y: 0.5)], radius: 0.05, erase: true)], imageSize: size),
+                     "지우개만 쓰면 칠한 곳 없음")
+        // 마스크 PNG: 사진과 같은 크기, 칠한 곳 흰색 · 나머지 검정
+        let png = try XCTUnwrap(BrushMask.png(strokes, size: size))
+        let cg = try XCTUnwrap(UIImage(data: png)?.cgImage)
+        XCTAssertEqual(cg.width, 400)
+        XCTAssertEqual(cg.height, 200)
+        func gray(_ x: Int, _ y: Int) -> UInt8 {           // 그 픽셀만 1×1 에 옮겨 그려 읽는다 (y = 위에서부터)
+            let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+            defer { buf.deallocate() }
+            buf.pointee = 0
+            let ctx = CGContext(data: buf, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            ctx.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
+            return buf.pointee
+        }
+        XCTAssertGreaterThan(gray(110, 100), 200, "칠한 곳")
+        XCTAssertLessThan(gray(380, 20), 50, "안 칠한 곳")
+        XCTAssertLessThan(gray(200, 100), 50, "지운 곳")
+        // 서버에 보내는 것: 흑백 마스크를 원본 사진의 알파로 — 칠한 곳은 원본 색, 나머지는 투명 (같은 크기의 RGBA PNG)
+        let red = UIGraphicsImageRenderer(size: size, format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).image { r in
+            UIColor.red.setFill()
+            r.fill(CGRect(origin: .zero, size: size))
+        }
+        let cutout: CGImage = try XCTUnwrap(UIImage(data: try XCTUnwrap(BrushMask.cutoutPNG(red, strokes: strokes)))?.cgImage)
+        XCTAssertEqual(cutout.width, 400)
+        XCTAssertEqual(cutout.height, 200)
+        let withAlpha: [CGImageAlphaInfo] = [.premultipliedLast, .last, .premultipliedFirst, .first]
+        XCTAssertTrue(withAlpha.contains(cutout.alphaInfo), "알파가 있는 PNG")
+        func rgba(_ x: Int, _ y: Int) -> [UInt8] {
+            let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 4)
+            defer { buf.deallocate() }
+            buf.initialize(repeating: 0, count: 4)
+            let ctx = CGContext(data: buf, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(cutout, in: CGRect(x: -x, y: -(cutout.height - 1 - y), width: cutout.width, height: cutout.height))
+            return [buf[0], buf[1], buf[2], buf[3]]
+        }
+        let inside = rgba(110, 100), outside = rgba(380, 20), erased = rgba(200, 100)
+        XCTAssertEqual(inside[3], 255, "칠한 곳은 불투명")
+        XCTAssertGreaterThan(inside[0], 200, "칠한 곳은 원본 색(빨강)")
+        XCTAssertLessThan(inside[1], 40)
+        XCTAssertEqual(outside[3], 0, "안 칠한 곳은 투명")
+        XCTAssertEqual(erased[3], 0, "지운 곳도 투명")
+        XCTAssertEqual(PhotoFurnitureImportView.pixelBox(CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5),
+                                                         size: CGSize(width: 2000, height: 1000)), [200, 200, 1200, 700])
+        XCTAssertEqual(PhotoFurnitureImportView.dimensions(width: "120", depth: "60,5", height: "75"),
+                       Dimensions(width: 1.2, height: 0.75, depth: 0.605))
+        XCTAssertNil(PhotoFurnitureImportView.dimensions(width: "0", depth: "60", height: "75"))
+        XCTAssertNil(PhotoFurnitureImportView.dimensions(width: "120", depth: "", height: "75"))
     }
 
     /// 방 크기는 벽으로 잰다: 31° 돌아간 2.73 × 3.09 m 방(실서버 시험 매물)이 축에 맞춘 범위로는 3.9 × 4.1 m 가 된다
@@ -373,7 +597,7 @@ final class MockBackendTests: XCTestCase {
 
     func testBundledSeedMatchesModels() throws {
         let seed = try MockBackend.bundledSeed()
-        XCTAssertEqual(seed.listings.count, 12)
+        XCTAssertEqual(seed.listings.count, 13, "11.19: 실제 촬영 3D 매물 113(상도동 실측하우스)을 더해 13개")
         for m in seed.listings {
             let l = m.listing
             XCTAssertTrue(l.hasCoordinate, "\(l.listingId) 좌표")
@@ -382,7 +606,9 @@ final class MockBackendTests: XCTestCase {
             if ["COMPLETED", "RUNNING"].contains(l.space3DInfo?.status ?? "") {
                 let space = try XCTUnwrap(seed.spaces[l.listingId], "\(l.listingId) 3D 공간")
                 XCTAssertEqual(space.roomGeometry?.walls.count, 4)
-                XCTAssertFalse(space.objects.isEmpty)
+                if l.listingId != "113" {                  // 113 = 실제 촬영 방 메시만 있고 가구 정보는 없다 (cfcdc9e)
+                    XCTAssertFalse(space.objects.isEmpty, "\(l.listingId) 가구")
+                }
             }
         }
         // 시드 입주 상태: 로그인한 사용자("me") 것이고, 개인 가구만 뺐다
@@ -405,7 +631,7 @@ final class MockBackendTests: XCTestCase {
     func testListingsDetailAndSpace() async throws {
         let backend = MockBackend(storeURL: nil)
         let all = try await list(backend, "listings", of: Listing.self)
-        XCTAssertEqual(all.count, 12)
+        XCTAssertEqual(all.count, 13)
         let jeonse = try await list(backend, "listings", query: [URLQueryItem(name: "dealType", value: "JEONSE")], of: Listing.self)
         XCTAssertEqual(Set(jeonse.map(\.listingId)), ["107", "110"])
 
@@ -429,6 +655,137 @@ final class MockBackendTests: XCTestCase {
         XCTAssertEqual(furniture.count, 4)
         let bed = try XCTUnwrap(furniture.first { $0.category == "bed" }?.dimensions)
         XCTAssertNotNil(CollisionChecker.autoFit(bed, room: room.applying(rs)))
+    }
+
+    /// 사진으로 가구 추가 (SAM 3D, 11.20): 만들기 → 다 만들기 전 저장은 409 → 완성 후 저장하면 내 가구에 보이고, 지우면 사라진다
+    func testPhotoFurnitureImportAndDelete() async throws {
+        let backend = MockBackend(storeURL: nil)
+        // 백엔드 11.21: JSON {name, image(칠한 가구만 남긴 RGBA PNG data URL), dimensions(m)} → 202 {studioJobId}
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).image { r in
+            UIColor.brown.setFill()
+            r.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }
+        let cutout = try XCTUnwrap(BrushMask.cutoutPNG(photo, strokes: [BrushStroke(points: [CGPoint(x: 0.5, y: 0.5)], radius: 0.3)]))
+        let request = Sam3DJobRequest(name: "온라인 책상", image: "data:image/png;base64," + cutout.base64EncodedString(),
+                                      dimensions: Dimensions(width: 1.2, height: 0.75, depth: 0.6))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["name", "image", "dimensions"], "마스크 · 상자는 보내지 않는다")
+        let started: Sam3DJob = try await call(backend, "POST", "furniture/sam3d-jobs", body: request,
+                                               headers: ["Idempotency-Key": "sam3d-1"])
+        XCTAssertFalse(started.importId.isEmpty, "202 의 studioJobId 를 작업 번호로 읽는다")
+        let before = try await list(backend, "users/me/furniture", of: Furniture.self)
+        XCTAssertFalse(before.contains { $0.name == "온라인 책상" }, "저장하기 전에는 내 가구에 안 보인다")
+        do {
+            let _: Empty = try await call(backend, "POST", "furniture/sam3d-imports",
+                                          body: Sam3DImportRequest(studioJobId: started.jobId, name: "온라인 책상", category: "desk"))
+            XCTFail("다 만들기 전에는 저장되면 안 된다")
+        } catch let e as APIError {
+            XCTAssertEqual(e.status, 409)
+        }
+        await backend.finishAllJobs()
+        let done: Sam3DJob = try await call(backend, "GET", "furniture/sam3d-jobs/\(started.jobId)")
+        XCTAssertTrue(done.isDone)
+        let _: Empty = try await call(backend, "POST", "furniture/sam3d-imports",
+                                      body: Sam3DImportRequest(studioJobId: done.importId, name: "온라인 책상", category: "desk"))
+        let after = try await list(backend, "users/me/furniture", of: Furniture.self)
+        let f = try XCTUnwrap(after.first { $0.name == "온라인 책상" })
+        XCTAssertTrue(f.isReady, "저장하면 바로 배치에 쓸 수 있다")
+        XCTAssertEqual(f.dimensions, Dimensions(width: 1.2, height: 0.75, depth: 0.6))
+        let _: Empty = try await call(backend, "DELETE", "furniture/\(f.furnitureId)")
+        let left = try await list(backend, "users/me/furniture", of: Furniture.self)
+        XCTAssertFalse(left.contains { $0.furnitureId == f.furnitureId })
+    }
+
+    /// 이케아에서 고르기: 목록(커서 · 종류) → 고르면 바로 READY 인 내 가구 (같은 누름을 다시 보내도 하나)
+    func testCatalogPickAddsReadyFurniture() async throws {
+        let backend = MockBackend(storeURL: nil)
+        let first: CatalogPage = try await call(backend, "GET", "catalog/furniture", query: [URLQueryItem(name: "limit", value: "4")])
+        XCTAssertEqual(first.items.count, 4)
+        let cursor = try XCTUnwrap(first.nextCursor)
+        let rest: CatalogPage = try await call(backend, "GET", "catalog/furniture",
+                                               query: [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "cursor", value: cursor)])
+        XCTAssertNil(rest.nextCursor)
+        XCTAssertEqual(first.items.count + rest.items.count, MockBackend.demoCatalog.count)
+        XCTAssertEqual(Set((first.items + rest.items).map(\.catalogId)).count, MockBackend.demoCatalog.count, "겹치지 않고 다 받는다")
+
+        let chairs: CatalogPage = try await call(backend, "GET", "catalog/furniture", query: [URLQueryItem(name: "category", value: "chair")])
+        XCTAssertFalse(chairs.items.isEmpty)
+        XCTAssertTrue(chairs.items.allSatisfy { $0.kind == "chair" }, "소문자로 물어도 CHAIR 를 찾는다")
+        let chair = try XCTUnwrap(chairs.items.first)
+        let detail: CatalogItem = try await call(backend, "GET", "catalog/furniture/\(chair.catalogId)")
+        XCTAssertEqual(detail.model?.modelUri, MockBackend.boxModel)
+
+        let key = ["Idempotency-Key": "pick-1"]
+        let made: Furniture = try await call(backend, "POST", "furniture/from-catalog",
+                                             body: FromCatalogRequest(catalogId: chair.catalogId), headers: key)
+        let again: Furniture = try await call(backend, "POST", "furniture/from-catalog",
+                                              body: FromCatalogRequest(catalogId: chair.catalogId), headers: key)
+        XCTAssertEqual(again.furnitureId, made.furnitureId, "같은 누름을 다시 보내면 하나만 만든다")
+        let mine = try await list(backend, "users/me/furniture", of: Furniture.self)
+        let f = try XCTUnwrap(mine.first { $0.furnitureId == made.furnitureId })
+        XCTAssertTrue(f.isReady, "촬영 · 작업 없이 바로 배치에 쓴다")
+        XCTAssertEqual(f.dimensions, chair.dimensions)
+        XCTAssertEqual(f.name, chair.name)
+        XCTAssertEqual(mine.filter { $0.name == chair.name }.count, 1)
+        XCTAssertEqual(mine.first?.furnitureId, made.furnitureId, "새로 넣은 가구가 목록 맨 위")
+
+        do {
+            let _: Furniture = try await call(backend, "POST", "furniture/from-catalog", body: FromCatalogRequest(catalogId: "nope"))
+            XCTFail("카탈로그에 없는 가구는 넣을 수 없다")
+        } catch let e as APIError {
+            XCTAssertEqual(e.status, 404)
+            XCTAssertFalse(e.isMissingEndpoint, "API 가 아직 없는 것과 구분된다")
+        }
+    }
+
+    /// 가구 촬영 처리 작업이 대기열에 머물면 취소 (POST v1/ai-jobs/{id}/cancel) → 작업은 '취소됨', 가구는 다시 찍을 수 있게
+    func testCancelQueuedFurnitureJob() async throws {
+        let backend = MockBackend(storeURL: nil)
+        let made: CreateFurnitureResponse = try await call(backend, "POST", "furniture", body: CreateFurnitureRequest(name: "식탁 의자", category: "chair"))
+        let acc: Accepted = try await call(backend, "POST", "furniture/\(made.furnitureId)/captures")
+        var mine = try await list(backend, "users/me/furniture", of: Furniture.self)
+        XCTAssertEqual(mine.first { $0.furnitureId == made.furnitureId }?.activeJobId, acc.jobId, "처리 중인 작업 번호가 가구에 붙는다")
+        let _: Empty = try await call(backend, "POST", "v1/ai-jobs/\(acc.jobId)/cancel")
+        let job: AIJob = try await call(backend, "GET", "ai-jobs/\(acc.jobId)")
+        XCTAssertTrue(job.isFailed, "취소도 끝난 것으로 (폴링이 멈춤)")
+        XCTAssertEqual(job.statusLabel, "취소됨")
+        XCTAssertEqual(job.failureMessage, "작업을 취소했어요. 같은 대상을 다시 촬영해 올릴 수 있어요.")
+        mine = try await list(backend, "users/me/furniture", of: Furniture.self)
+        let f = try XCTUnwrap(mine.first { $0.furnitureId == made.furnitureId })
+        XCTAssertEqual(f.status, "CANCELED")
+        XCTAssertNil(f.activeJobId)
+        await backend.finishAllJobs()
+        let after: AIJob = try await call(backend, "GET", "ai-jobs/\(acc.jobId)")
+        XCTAssertEqual(after.status, "CANCELED", "취소한 작업은 다시 완료되지 않는다")
+    }
+
+    /// 가구 구분에서 개인 가구로 정한 내 매물의 가구를 내 가구로 (같은 가구는 한 번만, 남의 매물은 403)
+    func testImportPersonalObjectsToMyFurniture() async throws {
+        let previous = UserDefaults.standard.object(forKey: "localAgent")
+        UserDefaults.standard.set(true, forKey: "localAgent")              // 데모 매물 104 를 내 매물로
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: "localAgent") }
+            else { UserDefaults.standard.removeObject(forKey: "localAgent") }
+        }
+        let backend = MockBackend(storeURL: nil)
+        let space: SpaceResponse = try await call(backend, "GET", "listings/104/space")
+        let desk = try XCTUnwrap(space.objects.first { $0.canRemove })
+        XCTAssertEqual(desk.furnitureCategory, "desk")                    // RoomPlan table → 내 가구 desk
+        let body = ObjectImportRequest(listingId: "104",
+                                       objects: [.init(objectId: desk.objectId, name: "책상", category: desk.furnitureCategory)])
+        let _: Empty = try await call(backend, "POST", "furniture/object-imports", body: body)
+        let _: Empty = try await call(backend, "POST", "furniture/object-imports", body: body)    // 다시 저장해도 한 번만
+        let imported = try await list(backend, "users/me/furniture", of: Furniture.self).filter { $0.furnitureId.hasPrefix("S104-") }
+        XCTAssertEqual(imported.count, 1)
+        XCTAssertEqual(imported.first?.dimensions, desk.dimensions)
+        XCTAssertTrue(imported.first?.isReady == true, "바로 배치에 쓸 수 있다")
+        do {
+            let _: Empty = try await call(backend, "POST", "furniture/object-imports",
+                                          body: ObjectImportRequest(listingId: "101", objects: []))
+            XCTFail("남의 매물 가구는 가져올 수 없다")
+        } catch let e as APIError {
+            XCTAssertEqual(e.status, 403)
+        }
     }
 
     func testScrapChatAndAutoReply() async throws {
@@ -704,6 +1061,23 @@ final class MockBackendTests: XCTestCase {
 
 /// 앱 화면 개선: 카드 · 상세 문구, 빠른 필터(3D만), 채팅 날짜 구분 · 시각, 매물 등록 단계 확인
 final class AppScreenTests: XCTestCase {
+    /// 1인칭 눈높이 바 (앱 제안 11.20): 비균일 눈금(사람 눈높이에 절반) · 1.5 m 스냅 ±3 cm · 위 끝 = 천장 − 0.15 m
+    func testEyeHeightSliderScale() {
+        let top = 2.233 - 0.15                                              // 실서버 시험 매물 층고 2.23 m
+        XCTAssertEqual(EyeHeightSlider.height(at: 0, top: top), 0.3, accuracy: 1e-9)
+        XCTAssertEqual(EyeHeightSlider.height(at: 0.25, top: top), 1.0, accuracy: 1e-9)
+        XCTAssertEqual(EyeHeightSlider.height(at: 0.5, top: top), 1.4, accuracy: 1e-9)
+        XCTAssertEqual(EyeHeightSlider.height(at: 0.75, top: top), 1.8, accuracy: 1e-9)
+        XCTAssertEqual(EyeHeightSlider.height(at: 1, top: top), top, accuracy: 1e-9)
+        for h in [0.3, 0.65, 1.0, 1.37, 1.8, 2.0, top] {
+            XCTAssertEqual(EyeHeightSlider.height(at: EyeHeightSlider.position(of: h, top: top), top: top), h, accuracy: 1e-9)
+        }
+        XCTAssertEqual(EyeHeightSlider.snapped(1.527), EyeHeightSlider.defaultHeight)    // ±3 cm 안은 1.5 m 에 붙는다
+        XCTAssertEqual(EyeHeightSlider.snapped(1.462), 1.46, accuracy: 1e-9)
+        XCTAssertEqual(EyeHeightSlider.height(at: 1, top: 1.6), 1.6, accuracy: 1e-9)       // 천장이 낮으면 그 아래로 묶인다
+        XCTAssertEqual(EyeHeightSlider.position(of: 3, top: top), 1, accuracy: 1e-9)
+    }
+
     private func listing(location: String = "서울 동작구 흑석동 중앙하이츠 402호", fee: Int? = 7, area: Double? = 23.06,
                          floor: Int? = 4, status: String? = nil) -> Listing {
         var l = Listing(listingId: "1", location: location, price: Price(deposit: 1000, monthly: 57), dealType: "MONTHLY",

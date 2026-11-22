@@ -86,14 +86,14 @@ final class CaptureCoachTests: XCTestCase {
     @discardableResult
     private func run(_ coach: inout CaptureCoach, from t0: Double = 0, seconds: Double,
                      exposure: Double? = 1.0 / 120, depth: Double? = 1.5, texture: Double? = 20,
-                     tracking: TrackingState = .normal, reason: TrackingReason? = nil,
+                     tracking: TrackingState = .normal, reason: TrackingReason? = nil, iso: Double? = nil,
                      at: (Double) -> (Float, Float, Double)) -> Double {
         var t = t0
         for i in 1...max(Int((seconds * 10).rounded()), 1) {
             t = t0 + Double(i) * 0.1
             let (x, z, yaw) = at(t)
             coach.update(.init(time: t, transform: pose(x: x, z: z, yawDeg: yaw), tracking: tracking, reason: reason,
-                               exposureS: exposure, fx: 1340, depthM: depth, textureScore: texture))
+                               exposureS: exposure, fx: 1340, depthM: depth, textureScore: texture, iso: iso))
         }
         return t
     }
@@ -144,6 +144,19 @@ final class CaptureCoachTests: XCTestCase {
         var dark = CaptureCoach(checksWalking: false)
         run(&dark, seconds: 1, exposure: 1.0 / 60) { t in (0, 0, t * 20) }   // 셔터 상한이 안 걸려 1/60초까지 길어진 어두운 방: 초당 20° → 약 8 px
         XCTAssertEqual(dark.alert, .tooDark)
+    }
+
+    /// 셔터 상한이 안 걸리면 밝은 방(ISO 100)에서도 셔터가 1/60초다 → "어두워서 · 불을 켜세요" 가 아니라 '너무 빨라요'
+    /// (11.22 실제 가구 촬영: 상한을 꺼 둔 채 찍어 폴링의 74 % 가 흔들려 버려짐. 끄는 설정은 그날 없앴다)
+    func testLongShutterInBrightRoomIsNotCalledDark() {
+        func alert(iso: Double?) -> CaptureAlert? {
+            var c = CaptureCoach(checksWalking: false)
+            run(&c, seconds: 1, exposure: 1.0 / 60, iso: iso) { t in (0, 0, t * 20) }   // 초당 20° · 1/60초 → 약 8 px
+            return c.alert
+        }
+        XCTAssertEqual(alert(iso: 100), .tooFast, "밝은 방: 1/60초로 환산한 ISO 100")
+        XCTAssertEqual(alert(iso: 800), .tooDark, "어두운 방")
+        XCTAssertEqual(alert(iso: nil), .tooDark, "ISO 를 모르면 예전처럼 셔터 길이만 본다")
     }
 
     func testBlurLimitsAtTheShutterCap() {
@@ -1277,12 +1290,230 @@ final class CaptureLogTests: XCTestCase {
         XCTAssertEqual(exposure["longestS"] as? Double ?? 0, 0.008333, accuracy: 1e-9)
     }
 
+    /// 가구 촬영 (11.21, AI 팀: 가구를 화면 가운데 두고 한 바퀴): 바라본 선들로 가구 가운데를 어림하고, 한 바퀴 + 위에서 내려다보기를 목표로 한다.
+    /// 벽에 붙은 가구는 반 바퀴를 넘기면 '여기서 끝내도 돼요' (11.20 에는 반 바퀴가 목표라 혼자 선 가구도 반 바퀴에서 멈췄다).
+    /// 11.22: 둘레는 사진이 바라본 방향으로 재고, 이웃한 사진이 45° 까지 벌어져도 이어진 것으로 본다. 안 찍힌 쪽이 왼쪽인지 오른쪽인지 알려 준다
+    func testFurnitureOrbitAsksFullTurnAndTopViews() {
+        func lookAt(_ p: SIMD3<Float>, _ c: SIMD3<Float>) -> simd_float4x4 {
+            let back = simd_normalize(p - c)
+            let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), back)), up = simd_cross(back, right)
+            return simd_float4x4(SIMD4(right, 0), SIMD4(up, 0), SIMD4(back, 0), SIMD4(p, 1))
+        }
+        let c = SIMD3<Float>(1, 0.4, -2)                        // 책상 가운데 (바닥 위 0.4 m)
+        /// 가운데에서 deg 방향(x 축에서 z 축 쪽으로 잰 각도)으로 1.5 m 떨어져, 높이 1.5 m 에서 가운데를 바라보는 카메라
+        func cam(_ deg: Float, _ center: SIMD3<Float> = c) -> simd_float4x4 {
+            let a = deg * .pi / 180
+            return lookAt(SIMD3(center.x + 1.5 * cos(a), 1.5, center.z + 1.5 * sin(a)), center)
+        }
+        func orbit(_ from: Float, _ to: Float, center: SIMD3<Float> = c) -> ObjectOrbitTracker {
+            var t = ObjectOrbitTracker()
+            for k in 0...60 { t.add(camera: cam(from + (to - from) * Float(k) / 60, center)) }
+            return t
+        }
+        let full = orbit(0, 359)                                // 혼자 서 있는 책상: 한 바퀴
+        XCTAssertLessThan(simd_distance(full.center ?? .zero, c), 0.05, "바라본 선들이 모이는 점 = 가구 가운데")
+        XCTAssertEqual(full.arcDeg, 360)
+        XCTAssertGreaterThanOrEqual(full.topShots, 8, "서서 낮은 가구를 보면 이미 내려다본 사진")
+        XCTAssertTrue(full.done)
+        XCTAssertEqual(full.progress, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.hint(tracking: .normal, camera: cam(0)), "충분합니다. 종료할 수 있어요")
+        XCTAssertNil(full.turn(camera: cam(0)), "한 바퀴를 다 찍었으면 가리킬 곳이 없다")
+
+        let half = orbit(0, 180)                                // 벽에 붙은 책상: 앞쪽 반 바퀴 (0~180°)
+        XCTAssertLessThan(simd_distance(half.center ?? .zero, c), 0.05)
+        XCTAssertEqual(half.arcDeg, 195, accuracy: 1, "0~180° 를 이어서 + 사진 한 장의 폭 15°")
+        XCTAssertFalse(half.done, "반 바퀴로는 원이 다 차지 않는다 (혼자 서 있는 가구가 반 바퀴에서 멈추지 않게)")
+        XCTAssertLessThan(half.progress, 0.8)
+        // 안 찍힌 쪽(180~360°)으로 가는 가까운 길: 60° 에 서 있으면 오른쪽(각도가 줄어드는 쪽), 150° 면 왼쪽, 270° 면 바로 여기
+        XCTAssertEqual(half.turn(camera: cam(60)), .right)
+        XCTAssertEqual(half.turn(camera: cam(150)), .left)
+        XCTAssertEqual(half.turn(camera: cam(270)), .here)
+        let halfHint = half.hint(tracking: .normal, camera: cam(60))
+        XCTAssertTrue(halfHint.contains("오른쪽으로 더 돌아") && halfHint.contains("끝내도 돼요") && halfHint.contains("/360°"), halfHint)
+        XCTAssertTrue(half.hint(tracking: .normal, camera: cam(150)).contains("왼쪽으로 더 돌아"))
+        XCTAssertTrue(half.hint(tracking: .normal, camera: cam(270)).contains("이쪽이 아직 안 찍혔어요"))
+
+        let quarter = orbit(0, 90)
+        XCTAssertFalse(quarter.done)
+        XCTAssertLessThan(quarter.arcDeg, 180)
+        let quarterHint = quarter.hint(tracking: .normal, camera: cam(45))
+        XCTAssertTrue(quarterHint.contains("화면 가운데") && quarterHint.contains("/360°"), quarterHint)
+
+        // 사진 사이가 조금 벌어진 것(흔들려서 빠진 사진)은 이어진 것으로 본다: 30° 는 한 바퀴, 60° 는 아니다
+        let almost = orbit(5, 335)
+        XCTAssertEqual(almost.arcDeg, 360)
+        XCTAssertTrue(almost.done)
+        XCTAssertTrue(almost.hint(tracking: .normal, camera: cam(100)).contains("한 바퀴 더"), "25° 넘게 벌어진 곳이 있으면 한 바퀴 더 돌면 좋다고 덧붙인다")
+        let open = orbit(0, 300)
+        XCTAssertEqual(open.arcDeg, 315, accuracy: 1)
+        XCTAssertFalse(open.done)
+        XCTAssertEqual(open.turn(camera: cam(250)), .left, "빈 300~360° 는 250° 에서 왼쪽으로 50°")
+        XCTAssertEqual(ObjectOrbitTracker.measure([0, 40, 80, 200], maxGap: 45, pad: 15).arcDeg, 95, accuracy: 1e-9, "0~80° 만 이어짐")
+        XCTAssertEqual(ObjectOrbitTracker.measure([], maxGap: 45, pad: 15).arcDeg, 0)
+
+        // 제자리에서 폰만 돌리면 (바라본 선들이 폰 자리에서 만난다) 둘레를 돈 것이 아니다
+        var spin = ObjectOrbitTracker()
+        for k in 0..<72 {
+            let a = Float(k) * 5 * .pi / 180
+            spin.add(camera: lookAt(SIMD3(0, 1.4, 0), SIMD3(cos(a), 1.0, sin(a))))
+        }
+        XCTAssertLessThan(spin.arcDeg, 30)
+        XCTAssertFalse(spin.done)
+
+        let tall = SIMD3<Float>(1, 1.0, -2)                     // 키 큰 옷장 가운데 (1 m): 서서 보면 내려다본 사진이 아니다
+        let wardrobe = orbit(0, 180, center: tall)
+        XCTAssertGreaterThanOrEqual(wardrobe.arcDeg, 180)
+        XCTAssertEqual(wardrobe.topShots, 0)
+        XCTAssertTrue(wardrobe.hint(tracking: .normal, camera: cam(60, tall)).contains("위에서 내려다봐"), "벽에 붙어 못 돌면 내려다보기로")
+        XCTAssertTrue(orbit(0, 359, center: tall).hint(tracking: .normal, camera: cam(0, tall)).contains("위에서 내려다보며"))
+        XCTAssertTrue(half.hint(tracking: .normal, camera: lookAt(SIMD3(1.2, 0.7, -2), c)).contains("뒤로 물러나"), "0.5 m 안으로 너무 가까우면")
+
+        // 끝낼 때: 반 바퀴면 한 바퀴를 권하되 그대로 끝내도 된다고, 한 바퀴를 돌았으면 내려다보기만
+        let cfg = ObjectOrbitTracker.Config()
+        let wall = CaptureFlowModel.orbitWarning(arcDeg: 195, topShots: 10, config: cfg).message
+        XCTAssertTrue(wall.contains("한 바퀴를 다") && wall.contains("그대로 끝내도"), wall)
+        XCTAssertFalse(wall.contains("내려다보면"), wall)
+        let low = CaptureFlowModel.orbitWarning(arcDeg: 360, topShots: 2, config: cfg).message
+        XCTAssertTrue(low.contains("내려다보면") && !low.contains("한 바퀴를 다"), low)
+    }
+
+    /// 실제 가구 촬영본 e9216910 의 카메라 자세 127장 (11.22, 좁은 방에서 사무용 의자를 30~90 cm 거리에서 내려다보며 두 바퀴 반 · 100초).
+    /// 한 장 = "x y z fx fy fz" (위치 m · 바라보는 방향), 사진 사이는 ';'
+    private static let chairCapture = """
+        -0.045 0.008 0.328 -0.355 -0.929 0.103;0.073 0.012 0.367 -0.275 -0.916 0.293;0.115 0.028 0.355 -0.313 -0.907 0.282;0.211 0.055 0.346 -0.391 -0.881 0.267;
+        0.301 0.094 0.272 -0.450 -0.845 0.290;0.325 0.104 0.264 -0.459 -0.834 0.305;0.424 0.142 0.312 -0.598 -0.749 0.285;0.468 0.143 0.340 -0.637 -0.732 0.243;
+        0.488 0.145 0.357 -0.643 -0.730 0.231;0.501 0.144 0.367 -0.646 -0.728 0.229;0.500 0.142 0.378 -0.647 -0.731 0.216;0.492 0.135 0.391 -0.632 -0.748 0.205;
+        0.473 0.136 0.402 -0.625 -0.750 0.218;0.427 0.126 0.365 -0.595 -0.770 0.231;0.244 0.104 0.226 -0.472 -0.783 0.405;0.098 0.073 0.096 -0.306 -0.768 0.562;
+        -0.005 0.042 0.006 -0.212 -0.709 0.672;-0.099 0.029 0.041 -0.157 -0.846 0.509;-0.133 0.025 0.083 -0.142 -0.863 0.484;-0.160 0.021 0.100 -0.108 -0.880 0.462;
+        -0.416 -0.016 0.199 0.051 -0.817 0.574;-0.453 -0.018 0.207 0.102 -0.796 0.597;-0.582 -0.048 0.262 0.264 -0.753 0.603;-0.610 -0.065 0.298 0.248 -0.794 0.555;
+        -0.672 -0.106 0.339 0.314 -0.703 0.638;-0.669 -0.111 0.355 0.309 -0.713 0.630;-0.984 -0.058 0.719 0.622 -0.776 -0.106;-1.006 -0.067 0.707 0.631 -0.767 -0.117;
+        -1.019 -0.081 0.684 0.683 -0.722 -0.115;-1.028 -0.132 0.653 0.689 -0.716 -0.111;-1.037 -0.206 0.638 0.795 -0.599 -0.095;-0.985 -0.346 0.647 0.837 -0.530 -0.138;
+        -0.917 -0.472 0.654 0.800 -0.577 -0.166;-0.602 -0.810 0.669 0.925 0.289 -0.248;-0.609 -0.787 0.685 0.939 0.238 -0.248;-0.716 -0.019 0.714 0.340 -0.934 -0.110;
+        -0.502 0.104 0.534 0.301 -0.938 0.171;-0.506 0.214 0.448 0.271 -0.955 0.118;-0.544 0.272 0.447 0.377 -0.914 0.152;-0.570 0.289 0.451 0.394 -0.908 0.141;
+        -0.590 0.294 0.451 0.403 -0.904 0.140;-0.602 0.296 0.448 0.405 -0.905 0.131;-0.449 -0.162 0.947 0.342 -0.847 -0.407;-0.454 -0.157 0.943 0.394 -0.841 -0.370;
+        -0.168 -0.073 0.812 -0.009 -0.921 -0.389;-0.142 -0.032 0.802 -0.149 -0.925 -0.350;-0.109 0.043 0.796 -0.128 -0.933 -0.337;-0.054 0.048 0.719 -0.242 -0.926 -0.288;
+        -0.104 0.054 0.538 -0.266 -0.935 -0.237;-0.053 0.046 0.519 -0.313 -0.942 -0.120;-0.033 0.005 0.501 -0.386 -0.917 -0.100;0.054 0.009 0.579 -0.374 -0.915 -0.155;
+        0.060 0.010 0.587 -0.390 -0.904 -0.176;0.051 0.003 0.500 -0.297 -0.954 0.029;0.318 0.010 0.405 -0.598 -0.694 0.401;0.408 0.033 0.387 -0.646 -0.695 0.316;
+        0.510 0.002 0.373 -0.681 -0.677 0.281;0.506 -0.029 0.374 -0.715 -0.653 0.251;0.462 -0.316 0.349 -0.725 -0.639 0.255;0.446 -0.203 0.369 -0.572 -0.805 0.160;
+        0.440 -0.123 0.374 -0.555 -0.823 0.117;0.423 -0.028 0.391 -0.447 -0.888 0.111;0.378 0.053 0.401 -0.324 -0.939 0.113;0.334 0.078 0.400 -0.277 -0.954 0.112;
+        0.030 0.136 0.415 -0.353 -0.898 0.264;-0.005 0.134 0.420 -0.340 -0.911 0.234;-0.098 0.136 0.390 -0.264 -0.914 0.310;-0.191 0.115 0.304 -0.164 -0.894 0.416;
+        -0.211 0.088 0.264 -0.136 -0.889 0.438;-0.326 -0.452 0.182 0.006 -0.831 0.556;-0.331 -0.502 0.182 -0.028 -0.807 0.590;-0.357 -0.485 0.206 -0.010 -0.883 0.469;
+        -0.356 -0.486 0.203 -0.009 -0.892 0.451;-0.354 -0.494 0.204 -0.012 -0.915 0.402;-0.345 -0.490 0.206 -0.019 -0.901 0.434;-0.377 -0.347 0.204 -0.019 -0.742 0.671;
+        -0.330 -0.680 0.237 0.147 0.014 0.989;-0.333 -0.368 0.209 0.028 -0.903 0.429;-0.328 -0.370 0.199 0.037 -0.898 0.438;-0.321 -0.374 0.195 0.048 -0.881 0.471;
+        -0.324 -0.385 0.188 0.064 -0.862 0.503;-0.330 -0.402 0.198 0.101 -0.844 0.527;-0.333 -0.413 0.211 0.123 -0.844 0.522;-0.350 -0.447 0.234 0.139 -0.828 0.543;
+        -0.345 -0.674 0.246 0.330 -0.109 0.938;-0.414 -0.920 0.388 -0.030 0.179 0.983;-0.421 -0.740 0.308 -0.138 -0.884 0.447;0.135 -0.483 0.606 -0.361 -0.933 -0.012;
+        -0.003 -0.693 0.726 -0.667 -0.734 -0.131;0.090 -0.572 0.660 -0.329 -0.939 0.098;0.096 -0.533 0.638 -0.342 -0.933 0.109;0.107 -0.418 0.600 -0.369 -0.919 0.139;
+        0.114 -0.323 0.576 -0.349 -0.927 0.135;0.163 -0.011 0.422 -0.354 -0.909 0.220;0.342 0.081 0.304 -0.565 -0.787 0.248;0.373 0.126 0.257 -0.617 -0.736 0.281;
+        0.361 0.124 0.268 -0.608 -0.744 0.277;0.333 0.122 0.309 -0.577 -0.787 0.219;0.016 0.094 0.281 -0.383 -0.878 0.289;-0.309 0.048 0.267 -0.269 -0.918 0.291;
+        -0.365 0.028 0.297 -0.157 -0.941 0.300;-0.652 -0.038 0.726 0.393 -0.915 0.096;-0.670 -0.026 0.739 0.394 -0.917 0.069;-0.713 -0.022 0.758 0.461 -0.888 0.003;
+        -0.863 -0.000 0.721 0.479 -0.860 -0.175;-0.863 -0.023 0.676 0.506 -0.856 -0.109;-0.863 -0.025 0.638 0.578 -0.811 -0.085;-0.901 -0.040 0.582 0.497 -0.867 -0.042;
+        -0.894 -0.047 0.590 0.503 -0.864 -0.000;-0.895 -0.058 0.586 0.491 -0.871 -0.004;-0.896 -0.076 0.585 0.457 -0.890 0.004;-0.896 -0.100 0.591 0.465 -0.885 0.029;
+        -0.421 -0.112 0.898 0.371 -0.910 -0.185;-0.384 -0.105 0.911 0.313 -0.918 -0.242;-0.379 -0.102 0.910 0.287 -0.926 -0.244;-0.385 -0.108 0.893 0.275 -0.930 -0.244;
+        -0.392 -0.102 0.872 0.286 -0.925 -0.250;-0.396 -0.105 0.871 0.274 -0.922 -0.273;-0.314 -0.111 0.843 0.104 -0.891 -0.441;-0.325 -0.087 0.769 0.007 -0.874 -0.486;
+        -0.246 -0.030 0.683 -0.214 -0.877 -0.431;-0.237 -0.028 0.659 -0.219 -0.913 -0.344;-0.249 -0.038 0.646 -0.156 -0.924 -0.348;-0.240 -0.067 0.608 -0.147 -0.937 -0.317;
+        -0.036 -0.068 0.658 -0.353 -0.933 0.067;1.025 0.108 -0.739 -0.018 -0.935 -0.354;1.066 0.100 -0.864 0.207 -0.915 -0.347
+        """
+
+    /// "360도 돌아도 안 채워진다" (11.22): 셔터 상한이 꺼져 있어(1/60초) 폴링의 74 % 가 흔들려 버려졌고, 사진이 띄엄띄엄(이웃한 방향이 최대 39°) 저장됐다.
+    /// 예전 계산(카메라 위치의 15° 칸)은 어림한 가운데가 5~8 cm 움직일 때마다 칸이 다시 나뉘어 135° → 75° → 285° → 195° 로 오르내리다 285° 에서 끝났다.
+    /// 바라보는 방향 + 45° 까지 이어 보기로는 첫 바퀴를 마친 38초쯤(50장째)에 한 바퀴가 되고, 그 뒤로 줄어들지 않는다
+    func testRealChairCaptureCompletesTheTurn() {
+        let rows = Self.chairCapture.split(separator: ";").map { $0.split(whereSeparator: { $0 == " " || $0 == "\n" }).compactMap { Float(String($0)) } }
+        XCTAssertEqual(rows.count, 127)
+        XCTAssertTrue(rows.allSatisfy { $0.count == 6 })
+        var t = ObjectOrbitTracker()
+        var last = 0.0, fullAt: Int?
+        var camera = matrix_identity_float4x4
+        for (i, r) in rows.enumerated() where r.count == 6 {
+            camera.columns.2 = SIMD4(-simd_normalize(SIMD3<Float>(r[3], r[4], r[5])), 0)       // 카메라는 −z 를 바라본다
+            camera.columns.3 = SIMD4(r[0], r[1], r[2], 1)
+            t.add(camera: camera)
+            let arc = t.arcDeg
+            XCTAssertGreaterThanOrEqual(arc, last - 1e-6, "\(i + 1)장째에서 진행 각도가 줄었다 (\(last) → \(arc))")
+            last = arc
+            if fullAt == nil, arc >= 360 { fullAt = i + 1 }
+        }
+        XCTAssertEqual(t.arcDeg, 360)
+        XCTAssertTrue((45...55).contains(fullAt ?? 0), "첫 바퀴를 마친 38초쯤(50장째)에 한 바퀴: \(fullAt ?? 0)")
+        XCTAssertTrue(t.done)
+        XCTAssertGreaterThan(t.topShots, 100, "거의 다 위에서 내려다본 사진")
+        XCTAssertEqual(t.center?.x ?? 0, -0.25, accuracy: 0.03, "의자 자리 (깊이 사진으로 본 자리와 3 cm 안)")
+        XCTAssertEqual(t.center?.z ?? 0, 0.56, accuracy: 0.03)
+        XCTAssertEqual(t.coverage.largestGapDeg, 34, accuracy: 2, "사진이 띄엄띄엄 저장됐다")
+        camera.columns.3 = SIMD4(0.3, 0.1, 0.3, 1)
+        XCTAssertTrue(t.hint(tracking: .normal, camera: camera).contains("한 바퀴 더"), "끝낼 수 있지만 천천히 한 바퀴 더 돌면 좋다고 덧붙인다")
+    }
+
+    /// 가구 촬영 ZIP 은 서버가 사진 300장까지만 받는다 (AI 팀 11.21) → 더 찍었으면 고르게 300장, 구간마다 덜 흔들린 사진을 남기고 번호를 다시 매긴다
+    func testFurnitureFramesThinnedToServerLimit() throws {
+        func pose(_ i: Int, blur: Double, tracking: String) -> PoseRecord {
+            PoseRecord(frameId: i, ts: Double(i) * 0.2, T_wc: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                       K: .init(fx: 1445, fy: 1445, cx: 960, cy: 720), width: 1920, height: 1440,
+                       tracking: tracking, depth: true, blurPx: blur)
+        }
+        XCTAssertEqual(AppConfig.shared.furnitureMaxFrames, 300)
+        // 750장 (초당 5장 · 2분 30초): 세 장 중 한 장만 덜 흔들림 · 50장마다 추적 불안정
+        let poses = (0..<750).map { i in pose(i, blur: i % 3 == 1 ? 0.5 : 2, tracking: i % 50 == 0 ? "limited" : "normal") }
+        let picked = FrameThinning.pick(poses, limit: 300)
+        XCTAssertEqual(picked.count, 300)
+        XCTAssertEqual(picked, picked.sorted())
+        XCTAssertEqual(Set(picked).count, 300)
+        let gaps = zip(picked.dropFirst(), picked).map { $0 - $1 }
+        XCTAssertLessThanOrEqual(gaps.max() ?? 99, 5, "고르게: 앞뒤 사진 사이가 크게 벌어지지 않는다")
+        XCTAssertLessThanOrEqual(picked.first ?? 99, 2)
+        XCTAssertGreaterThanOrEqual(picked.last ?? 0, 747)
+        XCTAssertGreaterThan(picked.filter { poses[$0].blurPx == 0.5 }.count, 200, "구간 안에서는 덜 흔들린 사진")
+        XCTAssertFalse(picked.contains { poses[$0].tracking != "normal" }, "추적이 불안정했던 사진은 같은 구간의 다른 사진으로")
+        XCTAssertEqual(FrameThinning.pick(Array(poses.prefix(120)), limit: 300), Array(0..<120), "한도 이하면 그대로")
+        XCTAssertEqual(CaptureFlowView.keptText(312, kind: .furniture), "312→300장", "촬영 중에도 300장만 보낸다는 걸 보여 준다")
+        XCTAssertEqual(CaptureFlowView.keptText(312, kind: .room), "312장")
+        XCTAssertEqual(CaptureFlowView.keptText(300, kind: .furniture), "300장")
+
+        // 파일: 남긴 사진만 0 부터 다시 번호 (깊이가 없는 프레임도 있다)
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("thin-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: dir) }
+        for f in FrameThinning.files { try fm.createDirectory(at: dir.appendingPathComponent(f.folder), withIntermediateDirectories: true) }
+        for id in 0..<10 {
+            for f in FrameThinning.files where f.folder == "frames" || id % 2 == 0 {
+                try Data("\(f.folder)-\(id)".utf8).write(to: FrameThinning.url(dir, f, id))
+            }
+        }
+        let map = try FrameThinning.renumber(in: dir, keep: [1, 2, 5, 9], all: Array(0..<10))
+        XCTAssertEqual(map, [1: 0, 2: 1, 5: 2, 9: 3])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.appendingPathComponent("frames").path).sorted(),
+                       ["000000.jpg", "000001.jpg", "000002.jpg", "000003.jpg"])
+        for (old, new) in map {
+            XCTAssertEqual(try String(contentsOf: FrameThinning.url(dir, FrameThinning.files[0], new), encoding: .utf8), "frames-\(old)")
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.appendingPathComponent("depth").path).sorted(), ["000001.png"],
+                       "깊이는 짝수 프레임만 있었다 → 남긴 2번이 새 1번")
+        XCTAssertEqual(try String(contentsOf: FrameThinning.url(dir, (folder: "depth", ext: "png"), 1), encoding: .utf8), "depth-2")
+
+        // meta.json: 한도 · 솎기 전 장 수 · 가구 둘레
+        var meta = CaptureMeta(captureId: "c", kind: "furniture", device: "iPhone", os: "17.0", frameCount: 300, roomplan: false,
+                               createdAt: "2026-11-21T00:00:00Z")
+        meta.sampling = .init(pollHz: 10, minIntervalS: 0.18, minMoveM: 0.01, minTurnDeg: 2, maxBlurPx: 3, jpegQuality: 0.85,
+                              maxFrames: 300, capturedFrames: 750)
+        meta.objectOrbit = .init(arcDeg: 360, targetArcDeg: 360, topShots: 12, centerM: [1, 0.4, -2])
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)) as? [String: Any])
+        let rule = try XCTUnwrap(obj["sampling"] as? [String: Any])
+        XCTAssertEqual(rule["maxFrames"] as? Int, 300)
+        XCTAssertEqual(rule["capturedFrames"] as? Int, 750)
+        XCTAssertEqual((obj["objectOrbit"] as? [String: Any])?["arcDeg"] as? Int, 360)
+    }
+
     func testPreScanChecklistIsShort() {
         let room = PreScanChecklist.items(for: .room)
         XCTAssertEqual(room.count, 3, "찍는 사람에게는 두세 가지만 부탁한다")
         let text = room.map(\.text).joined(separator: " ")
         for word in ["선 자세", "한 바퀴", "좁은 곳", "사람", "불"] { XCTAssertTrue(text.contains(word), word) }
         XCTAssertEqual(PreScanChecklist.items(for: .furniture).count, 3)
+        let furniture = PreScanChecklist.items(for: .furniture).map(\.text).joined(separator: " ")
+        for word in ["화면 가운데", "1~2 m", "한 바퀴", "사람이 돌기", "가리지"] { XCTAssertTrue(furniture.contains(word), word) }   // AI 팀 촬영 안내 (11.21) · 11.22 실제 촬영
+        XCTAssertEqual(FurnitureCaptureLimits.items.count, 3)
+        let limits = FurnitureCaptureLimits.items.map(\.text).joined(separator: " ")
+        for word in ["유리 상판", "별 모양", "벽에 붙은"] { XCTAssertTrue(limits.contains(word), word) }
     }
 }
 

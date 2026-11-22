@@ -27,6 +27,57 @@ struct PoseRecord: Codable {
     var torch: Bool? = nil        // 손전등을 켠 채 찍은 프레임 (빛이 카메라와 함께 움직여 밝기 · 그림자가 프레임마다 다르다)
 }
 
+/// 가구 촬영 ZIP 은 서버가 사진 AppConfig.furnitureMaxFrames(300)장까지만 받는다 (AI 팀 11.21 — 초당 약 5장이라 1분 넘게 찍으면 거부됐다).
+/// 더 찍었으면 끝낼 때 전체를 그 장 수만큼 고르게 나눠 구간마다 한 장(추적 정상 → 덜 흔들림 → 구간 가운데에 가까운 사진)만 남기고,
+/// 남긴 사진은 0 부터 다시 번호를 매긴다 (frames/ · depth/ · depth_vis/ · confidence/ · confidence_vis/ 의 같은 번호끼리). ARKit 없이 테스트 가능
+enum FrameThinning {
+    /// 사진 한 장의 파일들 (폴더, 확장자). 없는 파일(깊이 없는 프레임 등)은 건너뛴다
+    static let files: [(folder: String, ext: String)] = [("frames", "jpg"), ("depth", "png"), ("depth_vis", "jpg"),
+                                                         ("confidence", "png"), ("confidence_vis", "png")]
+
+    /// poses 에서 남길 사진의 위치 (오름차순, limit 장). limit 장 이하면 전부
+    static func pick(_ poses: [PoseRecord], limit: Int) -> [Int] {
+        let n = poses.count
+        guard limit > 0 else { return [] }
+        guard n > limit else { return Array(0..<n) }
+        return (0..<limit).map { b in
+            let lo = b * n / limit, hi = (b + 1) * n / limit             // n > limit 이라 구간 [lo, hi) 는 비지 않는다
+            let mid = Double(lo + hi - 1) / 2
+            return (lo..<hi).min { score(poses[$0], at: $0, mid: mid) < score(poses[$1], at: $1, mid: mid) } ?? lo
+        }
+    }
+
+    /// 작을수록 남길 사진: 추적 정상 → 덜 흔들림 (0.5 px 단위) → 구간 가운데에 가까움
+    private static func score(_ p: PoseRecord, at i: Int, mid: Double) -> (Int, Double, Double) {
+        (p.tracking == TrackingState.normal.rawValue ? 0 : 1, ((p.blurPx ?? 0) * 2).rounded(), abs(Double(i) - mid))
+    }
+
+    /// 사진 파일 (frames/000012.jpg …)
+    static func url(_ dir: URL, _ file: (folder: String, ext: String), _ id: Int) -> URL {
+        dir.appendingPathComponent(file.folder, isDirectory: true).appendingPathComponent(String(format: "%06d", id) + "." + file.ext)
+    }
+
+    /// keep(남길 원래 번호)만 남긴다: 나머지 사진의 파일을 지운 뒤, 남긴 사진을 작은 번호부터 0, 1, 2 … 로 옮긴다. 돌려주는 값 = 원래 번호 → 새 번호.
+    /// 먼저 지우고, 새 번호 ≤ 원래 번호인 순서로 옮기므로 아직 옮기지 않은 사진과 겹치지 않는다
+    @discardableResult
+    static func renumber(in dir: URL, keep: [Int], all: [Int]) throws -> [Int: Int] {
+        let fm = FileManager.default
+        let kept = Set(keep)
+        for id in all where !kept.contains(id) {
+            for f in files { try? fm.removeItem(at: url(dir, f, id)) }
+        }
+        var map: [Int: Int] = [:]
+        for (new, old) in keep.sorted().enumerated() {
+            map[old] = new
+            guard new != old else { continue }
+            for f in files where fm.fileExists(atPath: url(dir, f, old).path) {
+                try fm.moveItem(at: url(dir, f, old), to: url(dir, f, new))
+            }
+        }
+        return map
+    }
+}
+
 /// depth.json: 깊이 파일 설명 + 프레임별 요약 (전체 깊이 값은 depth/*.png 원본에 있다)
 struct DepthSummaryFile: Codable {
     var captureId: String
@@ -70,6 +121,7 @@ struct CaptureMeta: Codable {
     var cameras: CameraRig? = nil            // 어느 카메라로 찍었는지 · 왜곡 · 화각 · 깊이와의 관계 (0.5× 사진을 찍었으면 ultraWide 포함)
     var sampling: Sampling? = nil            // 프레임을 고른 규칙 (2026-10-25 이전 촬영본에는 없음: 15 cm / 10° / 0.3초 / 10 px)
     var surfaceCoverage: CoverageSummary? = nil  // 벽 · 바닥이 사진 3장 이상에 나온 비율 (LiDAR + RoomPlan, 2026-10-27 이후)
+    var objectOrbit: ObjectOrbit? = nil      // 가구 촬영: 가구 둘레를 이어서 돈 각도 · 위에서 내려다본 사진 수 (2026-11-21 이후)
 
     /// 프레임 저장 규칙. 폴링마다 모두 만족하면 저장한다 (가구 전체 사진이 새로 통과한 프레임은 이동 · 회전 조건만 건너뜀)
     struct Sampling: Codable, Equatable {
@@ -80,6 +132,17 @@ struct CaptureMeta: Codable {
         var maxBlurPx: Double            // 예상 흔들림(poses.json 의 blurPx 와 같은 단위)이 이 이상이면 저장하지 않음
         var jpegQuality: Double
         var maxExposureS: Double? = nil  // 셔터 상한(초): 자동 노출이 이보다 길게 열지 않게 건 값. 없으면 걸지 않은 촬영본 (실제로 걸렸는지는 capture_log.json 의 exposure)
+        var maxFrames: Int? = nil        // 가구 촬영: 서버가 받는 사진 장 수 상한 (AppConfig.furnitureMaxFrames). 더 찍었으면 끝낼 때 고르게 솎았다
+        var capturedFrames: Int? = nil   // 솎기 전에 저장한 장 수 (솎았을 때만). poses.json · frames/ … 는 솎은 뒤 0 부터 다시 매긴 번호
+    }
+
+    /// 가구 촬영 진행 (ObjectOrbitTracker 가 촬영 중에 센 값 — 솎기 전 사진 기준)
+    struct ObjectOrbit: Codable, Equatable {
+        var arcDeg: Int                  // 가구 둘레를 이어서 돈 각도 (360 = 한 바퀴, 사진이 바라본 방향 기준). 반 바퀴쯤이면 벽에 붙은 가구
+        var targetArcDeg: Int            // 앱이 안내한 목표 (360)
+        var topShots: Int                // 가구 가운데를 35° 넘게 위에서 내려다본 사진 수
+        var centerM: [Double]?           // 바라본 선들로 어림한 가구 가운데 (ARKit 월드, m)
+        var largestGapDeg: Int? = nil    // 가구를 바라본 사진들의 방향이 가장 많이 벌어진 곳 (도). 45 이하면 한 바퀴로 친다 (2026-11-22 이후)
     }
 }
 
@@ -99,7 +162,7 @@ struct CaptureLog: Codable, Equatable {
     var exposure = ExposureLog()             // 셔터 상한을 걸었는지 · 실제로 쓰인 가장 긴 셔터 (2026-11-18 이후)
 
     struct ExposureLog: Codable, Equatable {
-        var capEnabled = false               // 설정(개발자) › 셔터 상한
+        var capEnabled = false               // 셔터 상한을 걸려고 했는지. 2026-11-22 부터 항상 true (그 전에는 설정(개발자)에서 끌 수 있었다)
         var capS: Double?                    // 걸려고 한 상한 (초)
         var defaultMaxS: Double?             // 걸기 전에 iOS 가 쓰던 상한 (초)
         var appliedAtTs: Double?             // 처음 건 ARKit 시각 (nil = 걸지 못했거나 꺼 둠)
@@ -121,6 +184,7 @@ struct CaptureLog: Codable, Equatable {
     }
     struct Skipped: Codable, Equatable {
         var blurry = 0                       // 예상 흔들림이 meta.json sampling.maxBlurPx 이상
+        var blurryUnder2x: Int? = nil        // 그중 한도의 2배 미만으로 흔들린 것 = 셔터가 절반이었으면 저장됐을 사진 (2026-11-22 이후. 셔터 상한을 꺼 둔 촬영에서 얼마나 잃었는지)
         var busy = 0                         // 앞 프레임을 아직 쓰는 중 (쓰기 대기 3장)
     }
     struct TrackingEvent: Codable, Equatable {
@@ -387,11 +451,18 @@ final class CaptureRecorder {
     private var torchCheckedAt = -Double.infinity                     // iOS 가 껐는지 마지막으로 확인한 시각 (2초에 한 번)
     private var torchAutoAt: Double?                                  // 어두워서 켠 시각 (안내 문구를 잠깐 보여 주려고)
     private var mapForward = SIMD2<Float>(0, -1)                      // 미니맵 위쪽 = 바라보는 방향 (바로 아래 · 위를 볼 때는 직전 방향 유지)
+    private var capturedFrames: Int?                                  // 가구: 솎기 전 장 수 (서버 한도보다 많이 찍어 솎았을 때만, meta.json sampling)
 
     private(set) var isRecording = false
     var frameCount: Int { poses.count }
     /// 카메라가 실제로 움직인 범위 (m, 바닥 기준 상자의 대각선)
     var spanM: Float { Float(coach.spanM) }
+    /// 가구 촬영 진행 (가구 둘레를 이어서 돈 각도 · 위에서 내려다본 사진). 방 촬영에서는 쓰지 않는다
+    private var orbit = ObjectOrbitTracker()
+    var orbitDone: Bool { orbit.done }
+    var orbitArcDeg: Int { Int(orbit.arcDeg.rounded()) }
+    var orbitTopShots: Int { orbit.topShots }
+    var orbitConfig: ObjectOrbitTracker.Config { orbit.config }
     /// 이보다 좁게 움직였으면 '제자리에서만 찍었다' 고 본다
     var stillSpanM: Float { Float(coach.config.stillSpanM) }
     /// 걸어온 길 중 바닥 사진을 찍은 곳의 비율 (LiDAR 없으면 nil)
@@ -434,7 +505,9 @@ final class CaptureRecorder {
                                     minTurnDeg: (Double(sampler.minRotationRad) * 180 / .pi * 100).rounded() / 100,
                                     maxBlurPx: coach.config.skipBlurPx,
                                     jpegQuality: (Double(cfg.jpegQuality) * 100).rounded() / 100,
-                                    maxExposureS: captureLog.exposure.capEnabled ? (cfg.maxExposureS * 1_000_000).rounded() / 1_000_000 : nil)
+                                    maxExposureS: captureLog.exposure.capEnabled ? (cfg.maxExposureS * 1_000_000).rounded() / 1_000_000 : nil,
+                                    maxFrames: kind == .furniture ? cfg.furnitureMaxFrames : nil,
+                                    capturedFrames: capturedFrames)
     }
 
     init(session: ARSession, kind: CaptureKind) throws {
@@ -468,7 +541,7 @@ final class CaptureRecorder {
         captureLog.focus.lockEnabled = AppConfig.shared.lockFocus
         if captureLog.focus.lockEnabled { FocusLock.unlock() }          // 지난 촬영에서 남은 고정은 풀고, 방에 초점이 맞은 뒤 다시 잠근다
         captureLog.torch.autoEnabled = AppConfig.shared.autoTorch && torchAvailable
-        captureLog.exposure.capEnabled = AppConfig.shared.capShutter
+        captureLog.exposure.capEnabled = true                           // 항상 건다 (끄는 설정은 11.22 에 없앰)
         if captureLog.exposure.capEnabled {
             captureLog.exposure.capS = (AppConfig.shared.maxExposureS * 1_000_000).rounded() / 1_000_000
             darkness.maxExposureS = AppConfig.shared.maxExposureS      // 손전등: '셔터가 가장 길게 열렸는지' 를 상한 기준으로 본다
@@ -508,6 +581,7 @@ final class CaptureRecorder {
         if !ceilingShares.isEmpty {
             for i in poses.indices { poses[i].ceilingShare = ceilingShares[poses[i].frameId].map { ($0 * 1000).rounded() / 1000 } }
         }
+        try thinFurnitureFrames()          // 가구: 서버 한도보다 많이 찍었으면 고르게 솎는다 (아래 poses · meta · depth.json 은 솎은 뒤 기준)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(poses).write(to: dir.appendingPathComponent("poses.json"))
@@ -523,7 +597,8 @@ final class CaptureRecorder {
                                ceilingPhotos: coach.hasDepth ? coach.ceilingPhotos : nil,
                                cameras: CameraRig(main: CameraRig.Main(colorSize: colorSize, depthSize: depthSize, poses: poses)),
                                sampling: samplingRule,
-                               surfaceCoverage: kind == .room && coverage.hasSurfaces ? coverage.summary.rounded() : nil)
+                               surfaceCoverage: kind == .room && coverage.hasSurfaces ? coverage.summary.rounded() : nil,
+                               objectOrbit: kind == .furniture ? orbitSummary : nil)
         try enc.encode(meta).write(to: dir.appendingPathComponent("meta.json"))
         lastMeta = meta
         captureLog.captureId = captureId
@@ -549,6 +624,40 @@ final class CaptureRecorder {
         }
         for (name, data) in extraFiles { try data.write(to: dir.appendingPathComponent(name)) }
         return dir
+    }
+
+    /// 가구 촬영: 서버 한도(AppConfig.furnitureMaxFrames)보다 많이 찍었으면 고르게 솎는다 (finalize 에서 쓰기가 다 끝난 뒤).
+    /// poses · depth.json 요약도 남긴 사진만 새 번호로 바꾼다
+    private func thinFurnitureFrames() throws {
+        let limit = AppConfig.shared.furnitureMaxFrames
+        guard kind == .furniture, poses.count > limit else { return }
+        let all = poses
+        let picked = FrameThinning.pick(all, limit: limit)
+        let map = try FrameThinning.renumber(in: dir, keep: picked.map { all[$0].frameId }, all: all.map(\.frameId))
+        capturedFrames = all.count
+        poses = picked.map { i in
+            var p = all[i]
+            p.frameId = map[p.frameId] ?? p.frameId
+            return p
+        }
+        depthSummaries = depthSummaries.compactMap { old in
+            guard let new = map[old.frameId] else { return nil }
+            var s = old
+            let name = String(format: "%06d", new)
+            s.frameId = new
+            s.depth = "depth/\(name).png"
+            s.preview = "depth_vis/\(name).jpg"
+            if s.confidencePreview != nil { s.confidencePreview = "confidence_vis/\(name).png" }
+            return s
+        }
+    }
+
+    /// meta.json 의 objectOrbit (가구 촬영)
+    private var orbitSummary: CaptureMeta.ObjectOrbit {
+        let cover = orbit.coverage
+        return CaptureMeta.ObjectOrbit(arcDeg: Int(cover.arcDeg.rounded()), targetArcDeg: Int(orbit.config.targetArcDeg), topShots: orbitTopShots,
+                                       centerM: orbit.center.map { c in [c.x, c.y, c.z].map { (Double($0) * 1000).rounded() / 1000 } },
+                                       largestGapDeg: orbit.center == nil ? nil : Int(cover.largestGapDeg.rounded()))
     }
 
     /// 스캔을 마친 뒤 0.5× 사진을 찍었다면 meta.json 의 cameras 에 초광각 항목을 더해 다시 쓴다
@@ -592,7 +701,7 @@ final class CaptureRecorder {
                                reason: TrackingReason(cam.trackingState), exposureS: exposure, fx: Double(K.columns.0.x),
                                depthM: depthData.flatMap { FrameProbe.centerDepth($0.depthMap) },
                                textureScore: FrameProbe.textureScore(frame.capturedImage),
-                               directionsCovered: sampler.coverage))
+                               directionsCovered: sampler.coverage, iso: FrameProbe.iso(frame.exifData)))
         }
         if firstFrameTime == nil { firstFrameTime = frame.timestamp }
         // capture_log.json: 폴링 · 추적이 끊긴 구간 · 발열 · 초점 고정 (저장 여부와 상관없이 매 폴링)
@@ -631,7 +740,13 @@ final class CaptureRecorder {
         // 쓰기가 밀리면 이번 프레임은 건너뛴다 (카메라 버퍼 풀 고갈 방지)
         guard inFlight < 3 else { if due { captureLog.skippedPolls.busy += 1 }; return }
         // 많이 흔들린 프레임은 저장하지 않는다 → 화면에는 '너무 빨라요' 경고가 뜬다
-        guard coach.frameBlurPx < coach.config.skipBlurPx else { if due { captureLog.skippedPolls.blurry += 1 }; return }
+        guard coach.frameBlurPx < coach.config.skipBlurPx else {
+            if due {
+                captureLog.skippedPolls.blurry += 1
+                if coach.frameBlurPx < coach.config.skipBlurPx * 2 { captureLog.skippedPolls.blurryUnder2x = (captureLog.skippedPolls.blurryUnder2x ?? 0) + 1 }
+            }
+            return
+        }
         guard sampler.shouldKeep(cam.transform, time: frame.timestamp, tracking: tracking, force: wantsShot) else { return }
 
         let id = poses.count
@@ -660,6 +775,7 @@ final class CaptureRecorder {
                                 trackingNormalForS: timeline.normalFor(at: frame.timestamp).map { ($0 * 10).rounded() / 10 },
                                 torch: torchAvailable ? Torch.isOn : nil))
         colorSize = colorSize ?? [w, h]
+        if kind == .furniture { orbit.add(camera: cam.transform) }        // 가구 둘레를 얼마나 돌았는지
         // 저장한 프레임은 가구 점검용으로 보관한다 (가구가 나중에 발견되거나 RoomPlan 상자가 바뀌면 다시 점검)
         if kind == .room, let depthData,
            var view = shotView ?? FrameProbe.depthGrid(depth: depthData.depthMap, confidence: depthData.confidenceMap).map(makeView) {
@@ -868,7 +984,7 @@ final class CaptureRecorder {
             }
             coverageMap = coverage.map(camera: me, forward: mapForward, gap: gapPoint)
         }
-        let s = CaptureStats(kept: sampler.kept, spanM: spanM, coverage: sampler.coverage,
+        let s = CaptureStats(kept: sampler.kept, spanM: spanM, coverage: kind == .furniture ? orbit.progress : sampler.coverage,
                              tracking: tracking, hasDepth: hasDepth, alert: coach.alert, floorCoverage: floor,
                              ceilingCoverage: ceiling, ceilingLow: (ceilingAsked ?? 1) < coach.config.ceilingAlertBelow,
                              furniture: kind == .room ? shots.chips() : [], furnitureTip: tip,
@@ -881,6 +997,7 @@ final class CaptureRecorder {
                                                 coveragePrompt: coveragePrompt, coverageKnown: coverageKnown,
                                                 turnHeavy: coach.turnHeavy))
         var stats = s
+        if kind == .furniture { stats.hint = orbit.hint(tracking: tracking, camera: camera) }   // 가구는 둘레 · 내려다보기로 안내
         stats.surfaceCoverage = surface
         stats.surfaceLow = coverageLate && (surface ?? 1) < coverage.config.targetShare
         stats.torchAvailable = torchAvailable

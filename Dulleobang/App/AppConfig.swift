@@ -35,12 +35,13 @@ final class AppConfig {
     let jpegQuality: CGFloat = 0.85         // 장 수가 늘어난 만큼 용량을 줄인다 (AI 팀 권장 0.85~0.9)
     let roomMinSpanM: Float = 2.0           // 가이드: 방 안에서 카메라가 움직인 범위(바닥 기준 상자의 대각선) 권장값
     let roomGoodFrames = 500                // 가이드: 이만큼 찍으면 '충분히 촬영했습니다' (초당 5장이면 약 100초)
+    let furnitureMaxFrames = 300            // 가구 촬영 ZIP 은 서버가 사진 300장까지만 받는다 (AI 팀 11.21, 초당 5장이면 1분). 더 찍었으면 끝낼 때 고르게 솎아 300장만 남긴다 (FrameThinning)
     // 촬영 중 경고(흔들림 · 제자리 · 어두움 · 무늬 없음 · 너무 가까움)의 기준값은 CaptureCoach.Config 에 있다
     let sampleHz: Double = 10               // currentFrame 폴링 주기
     var lockFocus: Bool { UserDefaults.standard.object(forKey: "lockFocus") as? Bool ?? true }   // 촬영 중 초점 고정 (설정(개발자)에서 끌 수 있음)
     let focusLockAfterS: Double = 2.0       // 첫 프레임에서 이만큼 뒤(자동 초점이 방에 맞춰진 뒤) 초점을 잠근다
     var autoTorch: Bool { UserDefaults.standard.object(forKey: "autoTorch") as? Bool ?? true }   // 어두우면 손전등 자동으로 켜기 (설정(개발자)에서 끌 수 있음)
-    var capShutter: Bool { UserDefaults.standard.object(forKey: "capShutter") as? Bool ?? true }   // 촬영 중 셔터 상한 (설정(개발자)에서 끌 수 있음)
+    // 셔터 상한은 항상 건다. 설정(개발자)에 끄는 스위치가 있었는데(AI 팀과 비교 촬영용, 11.19) 꺼 둔 채 잊어서 가구 촬영 사진의 74 % 가 흔들림으로 버려졌다 → 11.22 에 없앰
     let maxExposureS: Double = 1.0 / 120    // 셔터 상한 (AI 팀 요청): 어두워도 이보다 길게 열지 않는다 → 같은 속도에서 번짐이 절반. 60 Hz 조명 아래에서 줄무늬가 생기지 않는 값이기도 하다
     var useRoomPlan: Bool { UserDefaults.standard.object(forKey: "useRoomPlan") as? Bool ?? true }
 
