@@ -410,6 +410,29 @@ final class CaptureCoachTests: XCTestCase {
         XCTAssertFalse(c.isLow(1.1), "바닥에서 1.1 m 는 선 자세")
     }
 
+    /// 저장하려던 사진이 최근 10초 동안 35 % 넘게 흔들려 버려지면 '흔들린 사진이 많아요' (AI 팀 11.30: 팀플실 촬영에서 43 %).
+    /// 적게 모였을 때는 판단하지 않고, 천천히 찍어 비율이 내려가면 내린다
+    func testManyBlurryShotsAskToSlowDown() {
+        var c = CaptureCoach(checksWalking: true)
+        var t = 0.0
+        func step(_ blurry: Bool?) {                              // 0.25초마다 폴링. blurry != nil = 저장할 차례였음
+            t += 0.25
+            c.update(.init(time: t, transform: held(x: Float(t) * 0.3, height: 1.4), tracking: .normal,
+                           exposureS: 1.0 / 120, depthM: 2, textureScore: 20, directionsCovered: 0.5))
+            if let blurry { c.noteSaveAttempt(time: t, blurry: blurry) }
+        }
+        for i in 0..<6 { step(i % 2 == 0) }                        // 6장 중 3장: 아직 적어서 판단하지 않음
+        XCTAssertNil(c.recentBlurryShare(at: t))
+        XCTAssertNotEqual(c.alert, .manyBlurry)
+        for i in 0..<16 { step(i % 2 == 0) }                       // 절반이 흔들려 버려짐
+        XCTAssertEqual(c.recentBlurryShare(at: t) ?? 0, 0.5, accuracy: 0.06)
+        XCTAssertEqual(c.alert, .manyBlurry)
+        XCTAssertFalse(CaptureAlert.manyBlurry.isSevere, "주황 (촬영 습관)")
+        for _ in 0..<60 { step(false) }                            // 15초 동안 천천히 — 비율이 내려가면 내린다
+        XCTAssertLessThan(c.recentBlurryShare(at: t) ?? 1, 0.35)
+        XCTAssertNil(c.alert)
+    }
+
     // MARK: 천장 (LiDAR)
 
     /// 천장(높이 y) 위 원판 모양 점들 (10 cm 간격). 카메라는 1.4 m 높이라 2.4 m 천장은 1 m 위
@@ -1292,32 +1315,71 @@ final class CaptureLogTests: XCTestCase {
 
     /// 가구 촬영 (11.21, AI 팀: 가구를 화면 가운데 두고 한 바퀴): 바라본 선들로 가구 가운데를 어림하고, 한 바퀴 + 위에서 내려다보기를 목표로 한다.
     /// 벽에 붙은 가구는 반 바퀴를 넘기면 '여기서 끝내도 돼요' (11.20 에는 반 바퀴가 목표라 혼자 선 가구도 반 바퀴에서 멈췄다).
-    /// 11.22: 둘레는 사진이 바라본 방향으로 재고, 이웃한 사진이 45° 까지 벌어져도 이어진 것으로 본다. 안 찍힌 쪽이 왼쪽인지 오른쪽인지 알려 준다
-    func testFurnitureOrbitAsksFullTurnAndTopViews() {
+    /// 11.22: 둘레는 사진이 바라본 방향으로 재고, 이웃한 사진이 45° 까지 벌어져도 이어진 것으로 본다. 안 찍힌 쪽이 왼쪽인지 오른쪽인지 알려 준다.
+    /// 11.30 (AI 팀): 둘레는 옆모습(가구 가운데를 30° 이하 높이에서 본 사진)으로만 센다 — 서서 내려다보며 돈 것은 한 바퀴가 아니다
+    func testFurnitureOrbitAsksSideTurnThenTopViews() {
         func lookAt(_ p: SIMD3<Float>, _ c: SIMD3<Float>) -> simd_float4x4 {
             let back = simd_normalize(p - c)
             let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), back)), up = simd_cross(back, right)
             return simd_float4x4(SIMD4(right, 0), SIMD4(up, 0), SIMD4(back, 0), SIMD4(p, 1))
         }
         let c = SIMD3<Float>(1, 0.4, -2)                        // 책상 가운데 (바닥 위 0.4 m)
-        /// 가운데에서 deg 방향(x 축에서 z 축 쪽으로 잰 각도)으로 1.5 m 떨어져, 높이 1.5 m 에서 가운데를 바라보는 카메라
-        func cam(_ deg: Float, _ center: SIMD3<Float> = c) -> simd_float4x4 {
+        /// 가운데에서 deg 방향(x 축에서 z 축 쪽으로 잰 각도)으로 radius 떨어져, 높이 height 에서 가운데를 바라보는 카메라.
+        /// 기본 = 좌석 높이쯤(0.6 m)에서 1.5 m — 가구 가운데를 8° 높이에서 보는 옆모습
+        func cam(_ deg: Float, _ center: SIMD3<Float> = c, height: Float = 0.6, radius: Float = 1.5) -> simd_float4x4 {
             let a = deg * .pi / 180
-            return lookAt(SIMD3(center.x + 1.5 * cos(a), 1.5, center.z + 1.5 * sin(a)), center)
+            return lookAt(SIMD3(center.x + radius * cos(a), height, center.z + radius * sin(a)), center)
         }
-        func orbit(_ from: Float, _ to: Float, center: SIMD3<Float> = c) -> ObjectOrbitTracker {
-            var t = ObjectOrbitTracker()
-            for k in 0...60 { t.add(camera: cam(from + (to - from) * Float(k) / 60, center)) }
+        func orbit(_ from: Float, _ to: Float, center: SIMD3<Float> = c, height: Float = 0.6, radius: Float = 1.5,
+                   after earlier: ObjectOrbitTracker = ObjectOrbitTracker()) -> ObjectOrbitTracker {
+            var t = earlier
+            for k in 0...60 { t.add(camera: cam(from + (to - from) * Float(k) / 60, center, height: height, radius: radius)) }
             return t
         }
-        let full = orbit(0, 359)                                // 혼자 서 있는 책상: 한 바퀴
-        XCTAssertLessThan(simd_distance(full.center ?? .zero, c), 0.05, "바라본 선들이 모이는 점 = 가구 가운데")
+        /// 그다음 폰을 높이 들어(1.6 m, 0.9 m 거리 → 53°) 위에서 내려다보며 12장
+        func withTopViews(_ earlier: ObjectOrbitTracker, center: SIMD3<Float> = c) -> ObjectOrbitTracker {
+            var t = earlier
+            for k in 0..<12 { t.add(camera: cam(Float(k) * 30, center, height: 1.6, radius: 0.9)) }
+            return t
+        }
+
+        let side = orbit(0, 359)                                // 혼자 서 있는 책상: 좌석 높이에서 옆으로 한 바퀴
+        XCTAssertLessThan(simd_distance(side.center ?? .zero, c), 0.05, "바라본 선들이 모이는 점 = 가구 가운데")
+        XCTAssertEqual(side.arcDeg, 360)
+        XCTAssertEqual(side.sideShots, 61)
+        XCTAssertEqual(side.topShots, 0)
+        XCTAssertFalse(side.done, "옆으로 한 바퀴를 돌았으면 이제 위에서 내려다보기")
+        XCTAssertEqual(side.progress, 0.75, accuracy: 1e-9)
+        XCTAssertTrue(side.hint(tracking: .normal, camera: cam(0)).contains("위에서 내려다보며"))
+        let full = withTopViews(side)
+        XCTAssertLessThan(simd_distance(full.center ?? .zero, c), 0.05)
+        XCTAssertGreaterThanOrEqual(full.topShots, 8)
         XCTAssertEqual(full.arcDeg, 360)
-        XCTAssertGreaterThanOrEqual(full.topShots, 8, "서서 낮은 가구를 보면 이미 내려다본 사진")
         XCTAssertTrue(full.done)
         XCTAssertEqual(full.progress, 1, accuracy: 1e-9)
         XCTAssertEqual(full.hint(tracking: .normal, camera: cam(0)), "충분합니다. 종료할 수 있어요")
         XCTAssertNil(full.turn(camera: cam(0)), "한 바퀴를 다 찍었으면 가리킬 곳이 없다")
+
+        // 서서 1 m 거리에서 폰을 든 채 돌며 내려다보기만 하면 (실제 의자 촬영본처럼, 48°) 둘레로 세지 않는다 → 폰을 낮추라고
+        let standing = orbit(0, 359, height: 1.5, radius: 1.0)
+        XCTAssertLessThan(simd_distance(standing.center ?? .zero, c), 0.05)
+        XCTAssertEqual(standing.arcDeg, 0)
+        XCTAssertEqual(standing.sideShots, 0)
+        XCTAssertGreaterThanOrEqual(standing.topShots, 60)
+        XCTAssertFalse(standing.done)
+        XCTAssertEqual(standing.progress, 0.25, accuracy: 1e-9)
+        let lower = standing.hint(tracking: .normal, camera: cam(0, height: 1.5, radius: 1.0))
+        XCTAssertTrue(lower.contains("폰을 낮춰") && lower.contains("좌석 높이") && lower.contains("0°/360°"), lower)
+        XCTAssertEqual(orbit(0, 359, height: 1.5, radius: 1.5).arcDeg, 0, "서서 1.5 m 면 가운데를 36° 에서 내려다본다")
+        XCTAssertEqual(orbit(0, 359, height: 1.5, radius: 2.0).arcDeg, 360, "서서 2 m 떨어지면 29° — 옆모습으로 친다")
+
+        let quarter = orbit(0, 90)
+        XCTAssertFalse(quarter.done)
+        XCTAssertLessThan(quarter.arcDeg, 180)
+        let quarterHint = quarter.hint(tracking: .normal, camera: cam(45))
+        XCTAssertTrue(quarterHint.contains("화면 가운데") && quarterHint.contains("/360°"), quarterHint)
+        XCTAssertTrue(quarter.hint(tracking: .normal, camera: cam(45, height: 1.6, radius: 0.9)).contains("폰을 낮춰"),
+                      "반 바퀴도 못 돌았는데 폰을 들면 다시 낮추라고")
 
         let half = orbit(0, 180)                                // 벽에 붙은 책상: 앞쪽 반 바퀴 (0~180°)
         XCTAssertLessThan(simd_distance(half.center ?? .zero, c), 0.05)
@@ -1329,18 +1391,15 @@ final class CaptureLogTests: XCTestCase {
         XCTAssertEqual(half.turn(camera: cam(150)), .left)
         XCTAssertEqual(half.turn(camera: cam(270)), .here)
         let halfHint = half.hint(tracking: .normal, camera: cam(60))
-        XCTAssertTrue(halfHint.contains("오른쪽으로 더 돌아") && halfHint.contains("끝내도 돼요") && halfHint.contains("/360°"), halfHint)
+        XCTAssertTrue(halfHint.contains("오른쪽으로 더 돌아") && halfHint.contains("위에서 내려다봐") && halfHint.contains("/360°"), halfHint)
         XCTAssertTrue(half.hint(tracking: .normal, camera: cam(150)).contains("왼쪽으로 더 돌아"))
         XCTAssertTrue(half.hint(tracking: .normal, camera: cam(270)).contains("이쪽이 아직 안 찍혔어요"))
-
-        let quarter = orbit(0, 90)
-        XCTAssertFalse(quarter.done)
-        XCTAssertLessThan(quarter.arcDeg, 180)
-        let quarterHint = quarter.hint(tracking: .normal, camera: cam(45))
-        XCTAssertTrue(quarterHint.contains("화면 가운데") && quarterHint.contains("/360°"), quarterHint)
+        XCTAssertFalse(half.hint(tracking: .normal, camera: cam(60, height: 1.6, radius: 0.9)).contains("폰을 낮춰"),
+                       "반 바퀴를 넘기면 벽에 붙은 가구일 수 있어 내려다보는 것을 막지 않는다")
+        XCTAssertTrue(withTopViews(half).hint(tracking: .normal, camera: cam(60)).contains("끝내도 돼요"))
 
         // 사진 사이가 조금 벌어진 것(흔들려서 빠진 사진)은 이어진 것으로 본다: 30° 는 한 바퀴, 60° 는 아니다
-        let almost = orbit(5, 335)
+        let almost = withTopViews(orbit(5, 335))
         XCTAssertEqual(almost.arcDeg, 360)
         XCTAssertTrue(almost.done)
         XCTAssertTrue(almost.hint(tracking: .normal, camera: cam(100)).contains("한 바퀴 더"), "25° 넘게 벌어진 곳이 있으면 한 바퀴 더 돌면 좋다고 덧붙인다")
@@ -1360,18 +1419,18 @@ final class CaptureLogTests: XCTestCase {
         XCTAssertLessThan(spin.arcDeg, 30)
         XCTAssertFalse(spin.done)
 
-        let tall = SIMD3<Float>(1, 1.0, -2)                     // 키 큰 옷장 가운데 (1 m): 서서 보면 내려다본 사진이 아니다
-        let wardrobe = orbit(0, 180, center: tall)
+        let tall = SIMD3<Float>(1, 1.0, -2)                     // 키 큰 옷장 가운데 (1 m): 서서 1.5 m 떨어져 보면 18° — 옆모습
+        let wardrobe = orbit(0, 180, center: tall, height: 1.5)
         XCTAssertGreaterThanOrEqual(wardrobe.arcDeg, 180)
         XCTAssertEqual(wardrobe.topShots, 0)
-        XCTAssertTrue(wardrobe.hint(tracking: .normal, camera: cam(60, tall)).contains("위에서 내려다봐"), "벽에 붙어 못 돌면 내려다보기로")
-        XCTAssertTrue(orbit(0, 359, center: tall).hint(tracking: .normal, camera: cam(0, tall)).contains("위에서 내려다보며"))
+        XCTAssertTrue(wardrobe.hint(tracking: .normal, camera: cam(60, tall, height: 1.5)).contains("위에서 내려다봐"), "벽에 붙어 못 돌면 내려다보기로")
+        XCTAssertTrue(orbit(0, 359, center: tall, height: 1.5).hint(tracking: .normal, camera: cam(0, tall, height: 1.5)).contains("위에서 내려다보며"))
         XCTAssertTrue(half.hint(tracking: .normal, camera: lookAt(SIMD3(1.2, 0.7, -2), c)).contains("뒤로 물러나"), "0.5 m 안으로 너무 가까우면")
 
-        // 끝낼 때: 반 바퀴면 한 바퀴를 권하되 그대로 끝내도 된다고, 한 바퀴를 돌았으면 내려다보기만
+        // 끝낼 때: 반 바퀴면 옆으로 한 바퀴를 권하되 그대로 끝내도 된다고, 한 바퀴를 돌았으면 내려다보기만
         let cfg = ObjectOrbitTracker.Config()
         let wall = CaptureFlowModel.orbitWarning(arcDeg: 195, topShots: 10, config: cfg).message
-        XCTAssertTrue(wall.contains("한 바퀴를 다") && wall.contains("그대로 끝내도"), wall)
+        XCTAssertTrue(wall.contains("한 바퀴를 다") && wall.contains("그대로 끝내도") && wall.contains("좌석 높이"), wall)
         XCTAssertFalse(wall.contains("내려다보면"), wall)
         let low = CaptureFlowModel.orbitWarning(arcDeg: 360, topShots: 2, config: cfg).message
         XCTAssertTrue(low.contains("내려다보면") && !low.contains("한 바퀴를 다"), low)
@@ -1414,34 +1473,30 @@ final class CaptureLogTests: XCTestCase {
         -0.036 -0.068 0.658 -0.353 -0.933 0.067;1.025 0.108 -0.739 -0.018 -0.935 -0.354;1.066 0.100 -0.864 0.207 -0.915 -0.347
         """
 
-    /// "360도 돌아도 안 채워진다" (11.22): 셔터 상한이 꺼져 있어(1/60초) 폴링의 74 % 가 흔들려 버려졌고, 사진이 띄엄띄엄(이웃한 방향이 최대 39°) 저장됐다.
-    /// 예전 계산(카메라 위치의 15° 칸)은 어림한 가운데가 5~8 cm 움직일 때마다 칸이 다시 나뉘어 135° → 75° → 285° → 195° 로 오르내리다 285° 에서 끝났다.
-    /// 바라보는 방향 + 45° 까지 이어 보기로는 첫 바퀴를 마친 38초쯤(50장째)에 한 바퀴가 되고, 그 뒤로 줄어들지 않는다
-    func testRealChairCaptureCompletesTheTurn() {
+    /// "360도 돌아도 안 채워진다" (11.22) → AI 팀 11.30: 이 촬영본으로 만든 의자는 좌석이 8 cm 낮게 나왔고 크기 검사가 통과/거절 경계에 걸렸다.
+    /// 사진 127장 중 114장이 30~90 cm 위에서 내려다본 것. 11.22 에는 바라본 방향만 보고 첫 바퀴(50장째)에 한 바퀴로 쳐 줬지만,
+    /// 이제는 옆모습(가구 가운데를 30° 이하에서 본 사진, 이 촬영본엔 7장)만 둘레로 세서 한 바퀴가 아니고, 폰을 낮추라고 안내한다
+    func testRealChairCaptureIsMostlyTopDown() {
         let rows = Self.chairCapture.split(separator: ";").map { $0.split(whereSeparator: { $0 == " " || $0 == "\n" }).compactMap { Float(String($0)) } }
         XCTAssertEqual(rows.count, 127)
         XCTAssertTrue(rows.allSatisfy { $0.count == 6 })
         var t = ObjectOrbitTracker()
-        var last = 0.0, fullAt: Int?
         var camera = matrix_identity_float4x4
-        for (i, r) in rows.enumerated() where r.count == 6 {
+        for r in rows where r.count == 6 {
             camera.columns.2 = SIMD4(-simd_normalize(SIMD3<Float>(r[3], r[4], r[5])), 0)       // 카메라는 −z 를 바라본다
             camera.columns.3 = SIMD4(r[0], r[1], r[2], 1)
             t.add(camera: camera)
-            let arc = t.arcDeg
-            XCTAssertGreaterThanOrEqual(arc, last - 1e-6, "\(i + 1)장째에서 진행 각도가 줄었다 (\(last) → \(arc))")
-            last = arc
-            if fullAt == nil, arc >= 360 { fullAt = i + 1 }
         }
-        XCTAssertEqual(t.arcDeg, 360)
-        XCTAssertTrue((45...55).contains(fullAt ?? 0), "첫 바퀴를 마친 38초쯤(50장째)에 한 바퀴: \(fullAt ?? 0)")
-        XCTAssertTrue(t.done)
-        XCTAssertGreaterThan(t.topShots, 100, "거의 다 위에서 내려다본 사진")
         XCTAssertEqual(t.center?.x ?? 0, -0.25, accuracy: 0.03, "의자 자리 (깊이 사진으로 본 자리와 3 cm 안)")
         XCTAssertEqual(t.center?.z ?? 0, 0.56, accuracy: 0.03)
-        XCTAssertEqual(t.coverage.largestGapDeg, 34, accuracy: 2, "사진이 띄엄띄엄 저장됐다")
-        camera.columns.3 = SIMD4(0.3, 0.1, 0.3, 1)
-        XCTAssertTrue(t.hint(tracking: .normal, camera: camera).contains("한 바퀴 더"), "끝낼 수 있지만 천천히 한 바퀴 더 돌면 좋다고 덧붙인다")
+        XCTAssertGreaterThan(t.topShots, 100, "거의 다 위에서 내려다본 사진")
+        XCTAssertLessThan(t.sideShots, 10, "옆모습은 몇 장뿐")
+        XCTAssertLessThan(t.arcDeg, 90, "옆모습으로는 한 바퀴가 아니다")
+        XCTAssertFalse(t.done)
+        camera.columns.3 = SIMD4(0.3, 0.1, 0.3, 1)                       // 의자 가운데를 55° 위에서 내려다보는 자리
+        XCTAssertTrue(t.hint(tracking: .normal, camera: camera).contains("폰을 낮춰"))
+        let warning = CaptureFlowModel.orbitWarning(arcDeg: Int(t.arcDeg.rounded()), topShots: t.topShots, config: t.config).message
+        XCTAssertTrue(warning.contains("좌석 높이") && warning.contains("모양이 틀어져요"), warning)
     }
 
     /// 가구 촬영 ZIP 은 서버가 사진 300장까지만 받는다 (AI 팀 11.21) → 더 찍었으면 고르게 300장, 구간마다 덜 흔들린 사진을 남기고 번호를 다시 매긴다
@@ -1507,10 +1562,12 @@ final class CaptureLogTests: XCTestCase {
         let room = PreScanChecklist.items(for: .room)
         XCTAssertEqual(room.count, 3, "찍는 사람에게는 두세 가지만 부탁한다")
         let text = room.map(\.text).joined(separator: " ")
-        for word in ["선 자세", "한 바퀴", "좁은 곳", "사람", "불"] { XCTAssertTrue(text.contains(word), word) }
+        for word in ["선 자세", "천천히 걸", "한 바퀴", "좁은 곳", "쪼그려", "책상 밑", "사람", "불"] { XCTAssertTrue(text.contains(word), word) }   // AI 팀 11.30
         XCTAssertEqual(PreScanChecklist.items(for: .furniture).count, 3)
         let furniture = PreScanChecklist.items(for: .furniture).map(\.text).joined(separator: " ")
-        for word in ["화면 가운데", "1~2 m", "한 바퀴", "사람이 돌기", "가리지"] { XCTAssertTrue(furniture.contains(word), word) }   // AI 팀 촬영 안내 (11.21) · 11.22 실제 촬영
+        for word in ["1~2 m", "좌석 높이", "한 바퀴", "내려다보", "물건", "옮기지", "사람이 돌기", "가리지"] {   // AI 팀 촬영 안내 (11.21 · 11.30)
+            XCTAssertTrue(furniture.contains(word), word)
+        }
         XCTAssertEqual(FurnitureCaptureLimits.items.count, 3)
         let limits = FurnitureCaptureLimits.items.map(\.text).joined(separator: " ")
         for word in ["유리 상판", "별 모양", "벽에 붙은"] { XCTAssertTrue(limits.contains(word), word) }

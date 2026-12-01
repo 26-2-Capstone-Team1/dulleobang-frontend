@@ -49,9 +49,16 @@ struct AIJob: Codable {
     @FlexibleOptionalID var roomStateId: String? = nil     // ROOM_OBJECT_REMOVAL 완료 시
     var error: JobFailure? = nil       // 실패 원인 {code, message, retryable}
     var isDone: Bool { status == "COMPLETED" }
-    /// 실패했을 때 보여 줄 문구: 취소 · 아는 원인 코드는 한국어로, 대기열 3시간 초과("AI queue wait exceeded 180 minutes.")도, 아니면 서버가 보낸 message
+    /// 실패했을 때 보여 줄 문구. AI 가 보낸 사용자용 한국어 문장(error.message · message)이 있으면 그대로 쓴다 — 가구를 못 찾음 ·
+    /// 크기를 못 잼(SCALE_UNRELIABLE, 크기를 지어내지 않으려고 일부러 멈춤) · 촬영 중 가구가 움직임 같은 것 (AI 팀 11.30).
+    /// 한국어 문장이 없으면 아는 원인 코드는 앱 문구로, 대기열 3시간 초과("AI queue wait exceeded 180 minutes.")도, 아니면 서버가 보낸 message
     var failureMessage: String? {
         if status.uppercased().hasPrefix("CANCEL") { return "작업을 취소했어요. 같은 대상을 다시 촬영해 올릴 수 있어요." }
+        for text in [error?.message, message] {
+            if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), t.unicodeScalars.contains(where: { (0xAC00...0xD7A3).contains($0.value) }) {
+                return t
+            }
+        }
         if let code = error?.code, let text = ServerErrorText.jobFailure[code] { return text }
         if [message, error?.message].contains(where: { $0?.lowercased().contains("queue wait exceeded") == true }) {
             return ServerErrorText.queueTimeout
@@ -469,9 +476,25 @@ struct Furniture: Codable, Identifiable, Hashable {
     /// 서버마다 완료를 COMPLETED · READY 로 다르게 준다 (명세 v1 은 READY)
     var isReady: Bool { modelUri != nil && dimensions != nil && (status == nil || status == "COMPLETED" || status == "READY") }
     var label: String { name ?? category ?? furnitureId }
+    var isFailed: Bool { status?.uppercased() == "FAILED" }
+    /// 내 가구 목록에서 촬영으로 이어 갈 가구: 등록만 하고 아직 안 찍음(DRAFT) → "촬영하기",
+    /// 3D 를 못 만들었거나(FAILED) 처리를 취소함 → "다시 촬영" (AI 팀 11.30: 실패하면 이유를 보여 주고 다시 촬영으로)
+    var captureAction: String? {
+        guard !isReady, activeJobId == nil else { return nil }
+        switch status?.uppercased() {
+        case "DRAFT": return "촬영하기"
+        case "FAILED", "CANCELED", "CANCELLED": return "다시 촬영"
+        default: return nil
+        }
+    }
 }
 
-struct CreateFurnitureRequest: Codable { var name: String; var category: String }
+/// POST /furniture. measuredDimensions = 줄자로 잰 크기(m, 선택): 촬영으로 크기를 확실히 재지 못해도(SCALE_UNRELIABLE) 이 크기로 3D 가 나온다 (AI 팀 11.30)
+struct CreateFurnitureRequest: Codable {
+    var name: String
+    var category: String
+    var measuredDimensions: Dimensions? = nil
+}
 struct CreateFurnitureResponse: Codable { @FlexibleID var furnitureId: String }
 
 extension Furniture {

@@ -514,6 +514,15 @@ final class APIDecodingTests: XCTestCase {
         // 모르는 원인 코드 · 원인이 없는 응답은 서버가 보낸 message 그대로
         let unknown = try decode(AIJob.self, #"{"jobId": "j2", "status": "FAILED", "message": "실패", "error": {"code": "NEW_REASON", "message": "x", "retryable": false}}"#)
         XCTAssertEqual(unknown.failureMessage, "실패")
+        // AI 가 보낸 사용자용 한국어 문장은 원인 코드가 있어도 그대로 (AI 팀 11.30: 가구를 못 찾음 · 크기를 못 잼 · 촬영 중 가구가 움직임)
+        let why = "가구 크기를 믿을 만하게 재지 못해 결과를 만들지 않았어요. 옆에서 한 바퀴 더 찍어 주세요."
+        let scale = try decode(AIJob.self, #"{"jobId": "j5", "status": "FAILED", "error": {"code": "SCALE_UNRELIABLE", "message": "\#(why)", "retryable": false}}"#)
+        XCTAssertEqual(scale.failureMessage, why)
+        XCTAssertEqual(scale.error?.retryable, false)
+        let english = try decode(AIJob.self, #"{"jobId": "j6", "status": "FAILED", "error": {"code": "SCALE_UNRELIABLE", "message": "scale check failed", "retryable": false}}"#)
+        XCTAssertEqual(english.failureMessage, ServerErrorText.jobFailure["SCALE_UNRELIABLE"], "한국어 문장이 없으면 앱 문구")
+        XCTAssertFalse(ServerErrorText.jobFailure["SCALE_UNRELIABLE"]?.contains("공간") ?? true, "가구 작업에도 맞는 말")
+        XCTAssertNotNil(ServerErrorText.forUser["JOB_NOT_RETRYABLE"], "재시도가 안 되는 작업 (409)")
         let running = try decode(AIJob.self, #"{"jobId": 3, "status": "RUNNING", "progress": 10, "error": null}"#)
         XCTAssertNil(running.error)
         XCTAssertNil(running.failureMessage)
@@ -757,6 +766,48 @@ final class MockBackendTests: XCTestCase {
         await backend.finishAllJobs()
         let after: AIJob = try await call(backend, "GET", "ai-jobs/\(acc.jobId)")
         XCTAssertEqual(after.status, "CANCELED", "취소한 작업은 다시 완료되지 않는다")
+    }
+
+    /// 가구 등록 때 줄자로 잰 크기(measuredDimensions, m)를 함께 보내면 결과 크기로 쓴다 (AI 팀 11.30).
+    /// 등록만 한 가구(DRAFT)는 '촬영하기', 3D 를 못 만들었거나 취소한 가구는 '다시 촬영', 처리 중 · 완성된 가구는 없음
+    func testMeasuredFurnitureAndCaptureActions() async throws {
+        let measured = Dimensions(width: 0.68, height: 0.83, depth: 0.6)
+        let body = try JSONEncoder().encode(CreateFurnitureRequest(name: "사무용 의자", category: "chair", measuredDimensions: measured))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let dims = try XCTUnwrap(json["measuredDimensions"] as? [String: Double])
+        XCTAssertEqual(dims["width"], 0.68)
+        XCTAssertEqual(dims["height"], 0.83)
+        XCTAssertEqual(dims["depth"], 0.6)
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CreateFurnitureRequest(name: "책상", category: "desk"))) as? [String: Any]
+        XCTAssertNil(plain?["measuredDimensions"], "안 넣으면 보내지 않는다")
+
+        let backend = MockBackend(storeURL: nil)
+        let made: CreateFurnitureResponse = try await call(backend, "POST", "furniture",
+                                                          body: CreateFurnitureRequest(name: "사무용 의자", category: "chair", measuredDimensions: measured))
+        func mine() async throws -> Furniture {
+            let all = try await list(backend, "users/me/furniture", of: Furniture.self)
+            return try XCTUnwrap(all.first { $0.furnitureId == made.furnitureId })
+        }
+        var f = try await mine()
+        XCTAssertEqual(f.status, "DRAFT", "명세의 촬영 전 상태")
+        XCTAssertFalse(f.isReady)
+        XCTAssertEqual(f.captureAction, "촬영하기")
+        let _: Accepted = try await call(backend, "POST", "furniture/\(made.furnitureId)/captures")
+        f = try await mine()
+        XCTAssertNil(f.captureAction, "처리 중에는 촬영으로 잇지 않는다")
+        await backend.finishAllJobs()
+        f = try await mine()
+        XCTAssertTrue(f.isReady)
+        XCTAssertEqual(f.dimensions, measured, "줄자로 잰 크기로 나온다")
+        XCTAssertNil(f.captureAction)
+        func with(_ status: String) -> Furniture {
+            Furniture(furnitureId: "x", name: nil, category: "chair", status: status, modelUri: nil, dimensions: nil,
+                      boundingBox: nil, collisionMeshUri: nil, thumbnailUri: nil)
+        }
+        XCTAssertEqual(with("FAILED").captureAction, "다시 촬영")
+        XCTAssertTrue(with("FAILED").isFailed)
+        XCTAssertEqual(with("CANCELED").captureAction, "다시 촬영")
+        XCTAssertNil(with("PROCESSING").captureAction)
     }
 
     /// 가구 구분에서 개인 가구로 정한 내 매물의 가구를 내 가구로 (같은 가구는 한 번만, 남의 매물은 403)

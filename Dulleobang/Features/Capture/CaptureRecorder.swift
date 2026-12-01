@@ -138,11 +138,13 @@ struct CaptureMeta: Codable {
 
     /// 가구 촬영 진행 (ObjectOrbitTracker 가 촬영 중에 센 값 — 솎기 전 사진 기준)
     struct ObjectOrbit: Codable, Equatable {
-        var arcDeg: Int                  // 가구 둘레를 이어서 돈 각도 (360 = 한 바퀴, 사진이 바라본 방향 기준). 반 바퀴쯤이면 벽에 붙은 가구
+        var arcDeg: Int                  // 가구 둘레를 이어서 돈 각도 (360 = 한 바퀴, 사진이 바라본 방향 기준). 반 바퀴쯤이면 벽에 붙은 가구.
+                                         // 2026-11-30 부터는 옆모습(가구 가운데를 30° 이하 높이에서 본 사진)만으로 잰다 — 그 전 촬영본은 내려다본 사진도 셌다
         var targetArcDeg: Int            // 앱이 안내한 목표 (360)
         var topShots: Int                // 가구 가운데를 35° 넘게 위에서 내려다본 사진 수
         var centerM: [Double]?           // 바라본 선들로 어림한 가구 가운데 (ARKit 월드, m)
         var largestGapDeg: Int? = nil    // 가구를 바라본 사진들의 방향이 가장 많이 벌어진 곳 (도). 45 이하면 한 바퀴로 친다 (2026-11-22 이후)
+        var sideShots: Int? = nil        // 둘레로 센 옆모습 사진 수 (2026-11-30 이후)
     }
 }
 
@@ -657,7 +659,8 @@ final class CaptureRecorder {
         let cover = orbit.coverage
         return CaptureMeta.ObjectOrbit(arcDeg: Int(cover.arcDeg.rounded()), targetArcDeg: Int(orbit.config.targetArcDeg), topShots: orbitTopShots,
                                        centerM: orbit.center.map { c in [c.x, c.y, c.z].map { (Double($0) * 1000).rounded() / 1000 } },
-                                       largestGapDeg: orbit.center == nil ? nil : Int(cover.largestGapDeg.rounded()))
+                                       largestGapDeg: orbit.center == nil ? nil : Int(cover.largestGapDeg.rounded()),
+                                       sideShots: orbit.sideShots)
     }
 
     /// 스캔을 마친 뒤 0.5× 사진을 찍었다면 meta.json 의 cameras 에 초광각 항목을 더해 다시 쓴다
@@ -744,9 +747,11 @@ final class CaptureRecorder {
             if due {
                 captureLog.skippedPolls.blurry += 1
                 if coach.frameBlurPx < coach.config.skipBlurPx * 2 { captureLog.skippedPolls.blurryUnder2x = (captureLog.skippedPolls.blurryUnder2x ?? 0) + 1 }
+                coach.noteSaveAttempt(time: frame.timestamp, blurry: true)      // 흔들려 버린 비율이 높으면 '흔들린 사진이 많아요'
             }
             return
         }
+        if due { coach.noteSaveAttempt(time: frame.timestamp, blurry: false) }
         guard sampler.shouldKeep(cam.transform, time: frame.timestamp, tracking: tracking, force: wantsShot) else { return }
 
         let id = poses.count

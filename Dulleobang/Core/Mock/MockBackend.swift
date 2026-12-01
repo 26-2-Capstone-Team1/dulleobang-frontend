@@ -349,7 +349,7 @@ actor MockBackend {
                 f.status = "COMPLETED"
                 f.activeJobId = nil
                 f.modelUri = Self.boxModel
-                f.dimensions = Self.defaultDimensions(f.category)
+                f.dimensions = f.dimensions ?? Self.defaultDimensions(f.category)       // 줄자로 잰 크기가 있으면 그 크기
                 if f.thumbnailUri == nil { f.thumbnailUri = Self.defaultThumbnail(f.category) }
                 db.furniture[fi].furniture = f
             }
@@ -947,8 +947,9 @@ actor MockBackend {
     private func createFurniture(_ body: Data?, _ uid: String) -> Out {
         guard let req = decodeBody(CreateFurnitureRequest.self, body) else { return fail(400, "가구 정보를 읽지 못했습니다") }
         let id = nextId()
-        let f = Furniture(furnitureId: id, name: req.name, category: req.category, status: "PENDING", modelUri: nil,
-                          dimensions: nil, boundingBox: nil, collisionMeshUri: nil, thumbnailUri: nil)
+        // 명세의 가구 상태: DRAFT(촬영 전) · PROCESSING · READY · FAILED. 줄자로 잰 크기(measuredDimensions)는 3D 결과 크기로 쓴다 (AI 팀 11.30)
+        let f = Furniture(furnitureId: id, name: req.name, category: req.category, status: "DRAFT", modelUri: nil,
+                          dimensions: req.measuredDimensions, boundingBox: nil, collisionMeshUri: nil, thumbnailUri: nil)
         db.furniture.append(MockFurniture(furniture: f, ownerId: uid))
         dirty = true
         return ok(["furnitureId": id], status: 201)

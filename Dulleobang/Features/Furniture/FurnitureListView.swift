@@ -19,7 +19,8 @@ struct FurnitureListView: View {
     @State private var openPending: Sam3DPending?
     @State private var deleting: Furniture?
     @State private var cancelling: Furniture?          // 대기열에 머문 가구 처리 작업 취소
-    @State private var jobs: [String: AIJob] = [:]     // furnitureId → 진행 중인 처리 작업 (activeJobId 로 받음)
+    @State private var jobs: [String: AIJob] = [:]     // furnitureId → 진행 중인 처리 작업 (activeJobId 로 받음) · 실패한 가구의 마지막 작업
+    @State private var capturing: Furniture?           // 촬영하기 · 다시 촬영
 
     var body: some View {
         List {
@@ -45,14 +46,26 @@ struct FurnitureListView: View {
             }
             Section {
                 ForEach(items) { f in
-                    HStack(spacing: 8) {
-                        FurnitureRow(furniture: f, job: jobs[f.furnitureId])
-                        Button { deleting = f } label: {
-                            Image(systemName: "trash").font(.subheadline).foregroundStyle(.secondary)
-                                .frame(width: 36, height: 36)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            FurnitureRow(furniture: f, job: jobs[f.furnitureId])
+                            Button { deleting = f } label: {
+                                Image(systemName: "trash").font(.subheadline).foregroundStyle(.secondary)
+                                    .frame(width: 36, height: 36)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("\(f.label) 지우기")
                         }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("\(f.label) 지우기")
+                        // 등록만 하고 안 찍은 가구 · 3D 를 못 만든 가구 (AI 팀 11.30: 실패 이유를 보여 주고 다시 촬영으로)
+                        if let action = f.captureAction {
+                            Button { capturing = f } label: {
+                                Label(action, systemImage: "camera").font(.subheadline.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(DB.accent)
+                            .padding(.leading, 68)                  // 사진(56) + 간격(12): 이름 아래에 맞춘다
+                            .accessibilityLabel("\(f.label) \(action)")
+                        }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) { deleting = f } label: { Label("삭제", systemImage: "trash") }
@@ -98,6 +111,9 @@ struct FurnitureListView: View {
         .sheet(isPresented: $showRegister, onDismiss: { Task { await load() } }) {
             FurnitureRegisterView()
         }
+        .fullScreenCover(item: $capturing, onDismiss: { Task { await load() } }) { f in
+            CaptureFlowView(target: .furniture(f.furnitureId))
+        }
         .sheet(isPresented: $showPhotoImport) {
             PhotoFurnitureImportView(onStarted: photoStarted, onManual: openManualImport)
         }
@@ -129,10 +145,11 @@ struct FurnitureListView: View {
         .errorAlert($error)
     }
 
-    /// 아직 준비 안 된 가구의 처리 작업 상태 (가구 상태는 PROCESSING 이어도 작업은 대기열(QUEUED)에 머물 수 있다, 백엔드 11.20)
+    /// 아직 준비 안 된 가구의 처리 작업 상태 (가구 상태는 PROCESSING 이어도 작업은 대기열(QUEUED)에 머물 수 있다, 백엔드 11.20).
+    /// 3D 를 못 만든 가구는 서버가 작업 번호를 주지 않으면 이 기기에서 올린 마지막 작업으로 실패 이유를 읽는다 (AI 팀 11.30)
     static func activeJobs(_ items: [Furniture]) async -> [String: AIJob] {
         let pairs = items.compactMap { f -> (String, String)? in
-            guard !f.isReady, let job = f.activeJobId else { return nil }
+            guard !f.isReady, let job = f.activeJobId ?? (f.isFailed ? FurnitureCaptureJobs.jobId(for: f.furnitureId) : nil) else { return nil }
             return (f.furnitureId, job)
         }
         var out: [String: AIJob] = [:]
@@ -215,6 +232,9 @@ struct FurnitureRow: View {
                     Text("가로 \(Int((d.width * 100).rounded())) · 깊이 \(Int((d.depth * 100).rounded())) · 높이 \(Int((d.height * 100).rounded())) cm")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                if furniture.isFailed, let why = job?.failureMessage {     // AI 가 보낸 실패 이유 그대로 (가구를 못 찾음 · 크기를 못 잼 …)
+                    Text(why).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             if !furniture.isReady, let job, job.isQueued {
@@ -241,6 +261,9 @@ struct FurnitureRow: View {
 struct FurnitureRegisterView: View {
     @State private var name = ""
     @State private var category = "bed"
+    @State private var widthCm = ""                     // 줄자로 잰 크기 (선택, AI 팀 11.30)
+    @State private var depthCm = ""
+    @State private var heightCm = ""
     @State private var saving = false
     @State private var error: String?
     @State private var captureId: CaptureID?
@@ -275,6 +298,19 @@ struct FurnitureRegisterView: View {
                     }
                     .pickerStyle(.navigationLink)
                 }
+                Section {
+                    cmField("가로 (W)", $widthCm)
+                    cmField("깊이 (D)", $depthCm)
+                    cmField("높이 (H)", $heightCm)
+                } header: {
+                    Text("줄자로 잰 크기 (선택)")
+                } footer: {
+                    if measuredInvalid {
+                        Text("넣으려면 가로 · 깊이 · 높이를 모두 1~500 cm 로 넣어 주세요").foregroundStyle(.red)
+                    } else {
+                        Text("넣어 두면 3D 크기를 이 값으로 맞춰요. 촬영만으로 크기를 확실히 재지 못한 경우에도 3D 가 나와요.")
+                    }
+                }
                 Section("이런 가구는 잘 안 될 수 있어요") {
                     ForEach(FurnitureCaptureLimits.items) { item in
                         Label(item.text, systemImage: item.icon).font(.footnote)
@@ -285,9 +321,9 @@ struct FurnitureRegisterView: View {
                         HStack { Spacer(); if saving { ProgressView() } else { Text("등록하고 가구 촬영하기") }; Spacer() }
                     }
                     .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty
-                              || name.trimmingCharacters(in: .whitespaces).count > 80)
+                              || name.trimmingCharacters(in: .whitespaces).count > 80 || measuredInvalid)
                 } footer: {
-                    Text("가구 둘레를 한 바퀴 돌며 촬영합니다. 실제 크기는 자동으로 계산됩니다.")
+                    Text("옆에서(의자는 좌석 높이쯤) 가구 둘레를 한 바퀴 돈 뒤, 위에서 내려다보며 찍어요. 크기는 자동으로 재요.")
                 }
             }
             .navigationTitle("가구 등록")
@@ -300,11 +336,31 @@ struct FurnitureRegisterView: View {
         }
     }
 
+    private func cmField(_ title: String, _ text: Binding<String>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField("선택", text: text)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 90)
+            Text("cm").foregroundStyle(.secondary)
+        }
+    }
+
+    /// 줄자로 잰 크기 (m). 셋 다 비었으면 nil (넣지 않음)
+    private var measured: Dimensions? { PhotoFurnitureImportView.dimensions(width: widthCm, depth: depthCm, height: heightCm) }
+    /// 하나라도 넣었는데 셋이 다 맞지 않음 (1~500 cm)
+    private var measuredInvalid: Bool {
+        ![widthCm, depthCm, heightCm].allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } && measured == nil
+    }
+
     private func submit() async {
         saving = true
         defer { saving = false }
         do {
-            let res = try await FurnitureAPI.create(name: name.trimmingCharacters(in: .whitespaces), category: category)
+            let res = try await FurnitureAPI.create(name: name.trimmingCharacters(in: .whitespaces), category: category,
+                                                    measured: measured)
             captureId = CaptureID(id: res.furnitureId)
         } catch {
             self.error = error.validationAwareMessage(hint: "가구 이름은 80자까지 입력할 수 있습니다.")

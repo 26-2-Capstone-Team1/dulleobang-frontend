@@ -108,6 +108,7 @@ enum ServerErrorText {
         "CAPTURE_ZIP_TOO_LARGE": "촬영 파일이 너무 큽니다. 더 짧게 다시 촬영해 주세요.",
         "ACTIVE_JOB_EXISTS": "이미 3D 생성이 진행 중입니다. 끝난 뒤에 다시 시도해 주세요.",
         "ACTIVE_JOB_LIMIT": "3D 생성은 한 번에 3개까지 진행할 수 있습니다. 진행 중인 작업이 끝난 뒤에 다시 시도해 주세요.",
+        "JOB_NOT_RETRYABLE": "이 작업은 다시 시도해도 같은 결과라 다시 시도할 수 없어요. 다시 촬영해 주세요.",
         // 3D 공간 · 가구 구분 · 배치
         "SPACE_NOT_READY": "이 매물은 아직 3D 공간이 준비되지 않았습니다.",
         "ROOM_STATE_NOT_READY": "입주 예상 공간이 아직 준비되지 않았습니다.",
@@ -186,7 +187,7 @@ enum ServerErrorText {
         "QUEUE_WAIT_EXCEEDED": queueTimeout,
         "INSUFFICIENT_FRAMES": "촬영한 사진이 부족합니다. 더 천천히, 빠진 곳 없이 다시 촬영해 주세요.",
         "TRACKING_UNSTABLE": "촬영 중 위치 추적이 불안정했습니다. 더 천천히 움직이며 다시 촬영해 주세요.",
-        "SCALE_UNRELIABLE": "공간의 크기를 정확히 재지 못했습니다. 다시 촬영해 주세요.",
+        "SCALE_UNRELIABLE": "크기를 정확히 재지 못해 3D 를 만들지 않았어요. 다시 촬영해 주세요.",
         "RECONSTRUCTION_FAILED": "3D 공간을 만들지 못했습니다. 다시 촬영해 주세요.",
         "SEGMENTATION_FAILED": "가구를 구분하지 못했습니다. 다시 촬영해 주세요.",
         "REMOVAL_FAILED": "가구를 뺀 공간을 만들지 못했습니다. 다시 시도해 주세요.",

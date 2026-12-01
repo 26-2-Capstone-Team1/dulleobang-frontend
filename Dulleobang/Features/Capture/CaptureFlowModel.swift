@@ -145,9 +145,9 @@ final class CaptureFlowModel: ObservableObject {
 
     /// 가구 촬영을 목표(한 바퀴 + 위에서 내려다보기) 전에 끝낼 때 묻는 말 (그대로 끝내기 가능)
     nonisolated static func orbitWarning(arcDeg: Int, topShots: Int, config: ObjectOrbitTracker.Config) -> StopWarning {
-        var lines = ["가구 둘레를 \(arcDeg)° 돌았고, 위에서 내려다본 사진이 \(topShots)장이에요."]
+        var lines = ["옆에서 가구 둘레를 \(arcDeg)° 돌았고, 위에서 내려다본 사진이 \(topShots)장이에요."]
         if Double(arcDeg) < config.enoughArcDeg {
-            lines.append("가구를 화면 가운데에 두고 한 바퀴를 다 돌면 3D 가 더 정확해져요. "
+            lines.append("폰을 낮춰(의자는 좌석 높이쯤) 옆으로 한 바퀴를 다 돌면 3D 모양이 더 정확해져요 — 위에서 내려다본 사진만으로는 모양이 틀어져요. "
                          + "벽에 붙어 더 못 돈다면 그대로 끝내도 돼요 (벽 쪽 깊이는 정확하지 않을 수 있어요).")
         }
         if topShots < config.topShotsWanted {
@@ -324,6 +324,7 @@ final class CaptureFlowModel: ObservableObject {
             case .furniture(let id):
                 phase = .uploading(0)
                 let acc = try await FurnitureAPI.uploadCapture(id, zip: zip, progress: progress)
+                FurnitureCaptureJobs.remember(acc.jobId, for: id)
                 CapturePackager.cleanup(dir); zipDir = nil
                 try await waitJob(acc.jobId)
             }
@@ -433,7 +434,9 @@ final class CaptureFlowModel: ObservableObject {
                 let acc: Accepted
                 switch target {
                 case .listing(let id): acc = try await ListingAPI.uploadCapture(id, zip: zip, progress: progress)
-                case .furniture(let id): acc = try await FurnitureAPI.uploadCapture(id, zip: zip, progress: progress)
+                case .furniture(let id):
+                    acc = try await FurnitureAPI.uploadCapture(id, zip: zip, progress: progress)
+                    FurnitureCaptureJobs.remember(acc.jobId, for: id)
                 case .localOnly: phase = .share(zip); return
                 case .deferred: return          // 업로드는 매물 등록 화면이 한다
                 }
@@ -457,5 +460,20 @@ final class CaptureFlowModel: ObservableObject {
         zipDir = nil
         recorder = nil
         phase = .ready
+    }
+}
+
+/// 이 기기에서 올린 가구 촬영의 마지막 처리 작업 번호 (가구 번호 → 작업 번호). 3D 를 못 만든 가구에 서버가 작업 번호(activeJobId)를
+/// 남기지 않아도 내 가구 목록에서 실패 이유(작업의 error.message)를 보여 주려고 (AI 팀 11.30: 실패 메시지를 그대로 보여 주고 다시 촬영으로)
+enum FurnitureCaptureJobs {
+    private static let key = "furnitureCaptureJobs"
+    static func remember(_ jobId: String, for furnitureId: String) {
+        var map = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        map[furnitureId] = jobId
+        if map.count > 100 { map = map.filter { $0.key == furnitureId } }   // 끝없이 쌓이지 않게 (가구 100개쯤이면 처음부터)
+        UserDefaults.standard.set(map, forKey: key)
+    }
+    static func jobId(for furnitureId: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[furnitureId]
     }
 }

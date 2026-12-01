@@ -252,8 +252,9 @@ enum RoomStateAPI {
 enum FurnitureAPI {
     static func mine() async throws -> [Furniture] { try await APIClient.shared.getList("users/me/furniture") }
     static func get(_ id: String) async throws -> Furniture { try await APIClient.shared.get("furniture/\(id)") }
-    static func create(name: String, category: String) async throws -> CreateFurnitureResponse {
-        try await APIClient.shared.post("furniture", CreateFurnitureRequest(name: name, category: category))
+    /// measured = 줄자로 잰 크기 (m, 선택) → measuredDimensions
+    static func create(name: String, category: String, measured: Dimensions? = nil) async throws -> CreateFurnitureResponse {
+        try await APIClient.shared.post("furniture", CreateFurnitureRequest(name: name, category: category, measuredDimensions: measured))
     }
     static func uploadCapture(_ id: String, zip: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Accepted {
         try await APIClient.shared.upload("furniture/\(id)/captures", file: zip, progress: progress)

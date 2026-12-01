@@ -493,13 +493,15 @@ struct PreScanChecklist: View {
     static func items(for kind: CaptureKind) -> [Item] {
         switch kind {
         case .room:
-            return [Item(icon: "figure.walk", text: "선 자세로 방 전체를 천천히 한 바퀴 · 욕실 · 주방 같은 좁은 곳도 한 번씩 들어가기"),
-                    Item(icon: "person.fill.xmark", text: "다른 사람은 화면 밖으로"),
+            // AI 팀 11.30: 쪼그려 찍은 사진 · 책상 밑 사진이 밝기 어긋남과 바닥의 주황 반사를 만들고, 빨리 걸으면 저장하려던 사진의 43 % 가 흔들려 버려졌다
+            return [Item(icon: "figure.walk", text: "선 자세로 천천히 걸으며 방 전체를 한 바퀴 · 욕실 · 주방 같은 좁은 곳도 한 번씩"),
+                    Item(icon: "figure.stand", text: "쪼그려 앉거나 책상 밑은 찍지 않아도 돼요 · 다른 사람은 화면 밖으로"),
                     Item(icon: "lightbulb.fill", text: "(가능하면) 불 켜기")]
         case .furniture:
-            return [Item(icon: "figure.walk", text: "가구를 화면 가운데에 두고 1~2 m 떨어져서 천천히 한 바퀴 · 마지막에 위에서 내려다보기"),
-                    Item(icon: "person.fill.xmark", text: "가구는 그대로 두고 사람이 돌기 · 다른 가구가 가리지 않는 넓은 곳에서"),
-                    Item(icon: "lightbulb.fill", text: "(가능하면) 불 켜기")]
+            // AI 팀 11.30: 위에서 내려다보기만 하면 모양이 틀어진다 → 옆(좌석 높이)에서 한 바퀴가 먼저. 가구 위 물건 · 촬영 중 가구 이동은 실패 원인
+            return [Item(icon: "figure.walk", text: "1~2 m 떨어져 옆에서(의자는 좌석 높이쯤) 천천히 한 바퀴 → 그다음 위에서 내려다보기"),
+                    Item(icon: "shippingbox", text: "가구 위 물건은 치우고, 찍는 동안 가구는 옮기지 않기 (사람이 돌기)"),
+                    Item(icon: "lightbulb.fill", text: "다른 가구가 가리지 않는 넓은 곳에서 · (가능하면) 불 켜기")]
         }
     }
 
