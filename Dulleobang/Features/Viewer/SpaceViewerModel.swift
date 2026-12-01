@@ -1,8 +1,22 @@
 import Combine
 import Foundation
+import UIKit
 
 /// walk = 1인칭(방 안에서 둘러보기), overview = 평면뷰(위에서 내려다보기, 기울여 입체로도 볼 수 있음)
 enum ViewMode: String { case walk, overview }
+
+/// 1인칭 조작 설정 (설정 › 3D 둘러보기 · 1인칭 화면 오른쪽 눈높이 바). 뷰어(JS) DV.setWalkOptions 의 인자
+struct WalkOptions: Encodable {
+    var scheme: String          // "A" = 드래그 둘러보기 · 두 손가락 걷기, "B" = 왼쪽 조이스틱 · 오른쪽 둘러보기
+    var eyeHeight: Double       // 발밑 바닥 위 눈높이 (m)
+    var eyeBar = true           // 1인칭에서 오른쪽 눈높이 바 자리의 터치를 뷰어가 바로 넘겨준다 (앱이 바를 그린다)
+    static let schemeKey = "walkScheme", eyeKey = "walkEyeHeight"
+    static var current: WalkOptions {
+        let d = UserDefaults.standard
+        return WalkOptions(scheme: d.string(forKey: schemeKey) == "B" ? "B" : "A",
+                           eyeHeight: (d.object(forKey: eyeKey) as? Double) ?? EyeHeightSlider.defaultHeight)
+    }
+}
 
 /// 매물 3D 공간에 배치한 내 가구 하나
 struct PlacedItem: Identifiable {
@@ -51,6 +65,39 @@ struct FurniturePayload: Encodable {
     let kind: String?
 }
 
+/// 가구마다 방 안에서 그 가구를 비춘 작은 그림 (objectId → 그림, 노란 상자가 그 가구).
+/// 같은 종류가 둘 이상이면(수납장 2개) 가구 구분 · 가구 빼기 목록에서 이름만으로는 어느 것인지 몰라서 붙인다 (11.19).
+/// 뷰어(DV.objectShots)가 장면을 연 뒤 찍어 보내고, 장면을 다시 열면 지운다
+@MainActor
+final class ObjectShots: ObservableObject {
+    @Published private(set) var images: [String: UIImage] = [:]
+    private var takingSince: Date?
+
+    /// 찍어 달라고 한 뒤 아직 안 왔다 (8초가 지나면 다시 부탁할 수 있다)
+    var isTaking: Bool {
+        get { takingSince.map { Date().timeIntervalSince($0) < 8 } ?? false }
+        set { takingSince = newValue ? Date() : nil }
+    }
+
+    func reset() {
+        images = [:]
+        takingSince = nil
+    }
+
+    /// data:image/jpeg;base64,… → 그림
+    func set(_ urls: [String: String]) {
+        var out: [String: UIImage] = [:]
+        for (id, url) in urls {
+            guard let comma = url.firstIndex(of: ","),
+                  let data = Data(base64Encoded: String(url[url.index(after: comma)...])),
+                  let image = UIImage(data: data) else { continue }
+            out[id] = image
+        }
+        images = out
+        takingSince = nil
+    }
+}
+
 /// 3D 탐색 + 입주 상태 + 가구 배치 화면의 상태와 규칙. 충돌 판정은 여기서(CollisionChecker) 하고 JS 는 색만 칠한다.
 @MainActor
 final class SpaceViewerModel: ObservableObject {
@@ -61,6 +108,7 @@ final class SpaceViewerModel: ObservableObject {
     @Published var mode: ViewMode = .walk { didSet { viewer.call("setMode", mode.rawValue) } }
     @Published var overlay = true { didSet { viewer.call("setOverlay", overlay) } }
     @Published private(set) var loading: String? = "불러오는 중"
+    @Published private(set) var eyeAdjusting = false       // 눈높이 바를 만지는 중 (바를 진하게)
     @Published private(set) var progress: Double?
     @Published var error: String?
     @Published var toast: String?
@@ -75,22 +123,33 @@ final class SpaceViewerModel: ObservableObject {
     private(set) var objectsVersion: Int?
     /// 지금 화면에서 빠져 있는 가구 (입주 예상 상태일 때)
     private var removedIds: [String] = []
+    /// ‘가구 빼 보기’에서 고른 가구 (서버에 만들기 전 미리보기). 창을 닫아도 3D 와 충돌 판정에서 계속 빼 두고,
+    /// 다시 열면 고른 그대로 보인다. nil = 아직 안 골랐다. 지금 모습 ↔ 입주 예상을 바꾸면 버린다
+    @Published private(set) var previewRemovedIds: [String]?
+    /// 지금 3D 에서 빠져 있는 가구: 미리 빼 본 것, 없으면 보고 있는 입주 예상에서 빠진 것 (지금 모습이면 없음)
+    var currentRemovedIds: [String] { previewRemovedIds ?? removedIds }
     /// 열려다 실패한 입주 상태 (만들기 실패 · 삭제됨 · 내 것이 아님). 화면이 "입주 예상 보기" 대상을 다시 찾는 신호
     @Published private(set) var unavailableRoomStateId: String?
     private var loadGeneration = 0
-    /// 방 메시를 이 기기에서 못 열었다 (읽기 실패 · 뷰어가 죽음) → 이 화면에서는 점구름(3DGS)으로 연다
-    private var avoidMesh = false
-    /// 지금 장면이 방 메시인가 · 메시 대신 열 점구름(3DGS)이 있는가
-    private var sceneIsMesh = false
-    private var hasMeshFallback = false
+    /// 이 기기에서 못 연 방 메시 (읽기 실패 · 뷰어가 죽음). 이 화면에서는 다음 판 → 점구름(3DGS) 순서로 연다
+    private var failedMeshes: Set<String> = []
+    /// 지금 연 방 메시 (메시가 아니면 nil) · 그것을 못 열면 다음에 열 방 메시 · 메시 대신 열 점구름(3DGS)이 있는가
+    private var openedMesh: String?
+    private var nextMesh: String?
+    private var hasPointsFallback = false
     /// 뷰어가 죽은 횟수 (점구름으로도 계속 죽으면 다시 열지 않고 알린다)
     private var crashCount = 0
     /// 불러오는 중에 또 불려도 옮겨 갈 가구 배치를 잃지 않게 잠시 보관
     private var pendingCarry: [PlacedItem]?
 
     let viewer = ViewerController()
+    /// 가구 사진 (가구 구분 · 가구 빼기 목록)
+    let shots = ObjectShots()
+    private var shotsWanted = false
     private(set) var room: Room?
     private var names: [String: String] = [:]
+    /// 가구 이름. 같은 이름이 둘 이상이면 번호를 붙인다 (수납장 1 · 수납장 2, 3D 라벨과 같음)
+    var objectNames: [String: String] { Fmt.objectNames(objects) }
     private var initialPlacements: [Placement]?
 
     init(listingId: String, state: RoomStateKind = .current, initialPlacements: [Placement]? = nil) {
@@ -103,6 +162,9 @@ final class SpaceViewerModel: ObservableObject {
     var selected: PlacedItem? { placed.first { $0.id == selectedId } }
     var isMovein: Bool { if case .movein = stateKind { return true } else { return false } }
     func describe(_ item: PlacedItem) -> String { CollisionChecker.describe(item.collisions, names: names) }
+
+    /// 1인칭 눈높이 바의 최대값: 천장 − 0.15 m (방 높이를 모르면 2.4 m 천장으로 본다)
+    var eyeHeightMax: Double { room.map { max(0.5, $0.ceilingY - $0.floorY - 0.15) } ?? 2.25 }
 
     /// 현재 시점의 처음 카메라 위치로 되돌린다 ("초기화")
     func resetView() { viewer.call("resetView") }
@@ -128,7 +190,8 @@ final class SpaceViewerModel: ObservableObject {
             spaceVersion = space.spaceVersion
             objectsVersion = space.objectsVersion
             var room = Room(space: space)
-            var mesh = space.meshUri, splat = space.threeDgsUri, points = space.pointsUri
+            // 방 메시는 폰용 KTX2 판 → 대체판(48 MB) 순서로 열어 본다 (AI 팀 11.20). 모두 못 열면 점구름
+            var meshes = space.phoneMeshCandidates, splat = space.threeDgsUri, points = space.pointsUri
             var removed: [String] = []
             var roomStateFiles: Set<String> = []     // 서버가 이 입주 상태를 위해 가구를 빼고 새로 만든 장면 · 점 파일
             if case .movein(let rsId) = stateKind {
@@ -138,7 +201,7 @@ final class SpaceViewerModel: ObservableObject {
                     room = room.applying(rs)
                     removed = rs.removedObjectIds
                     if let scene = rs.sceneUri {            // 서버가 가구를 뺀 장면을 따로 만들어 준 경우 (메시일 수도, 3DGS 일 수도)
-                        if SceneAsset.isMesh(scene) { mesh = scene } else { splat = scene; mesh = nil }
+                        if SceneAsset.isMesh(scene) { meshes = [scene] + meshes.filter { $0 != scene } } else { splat = scene; meshes = [] }
                         roomStateFiles.insert(scene)
                     }
                     if let p = rs.pointsUri {               // 백엔드: 입주 예상 = 고른 가구를 빼고 새로 만든 PLY (11.19)
@@ -150,17 +213,26 @@ final class SpaceViewerModel: ObservableObject {
                     unavailableRoomStateId = rsId
                 }
             }
-            hasMeshFallback = splat != nil || points != nil
-            if avoidMesh && hasMeshFallback { mesh = nil }      // 이 기기에서 메시가 안 열렸다 → 점구름(가구도 점 안에 있다)으로
+            hasPointsFallback = splat != nil || points != nil
+            let (mesh, next) = Self.pickMesh(meshes, failed: failedMeshes, hasPoints: hasPointsFallback)
+            let meshDropped = mesh == nil && !meshes.isEmpty      // 이 기기에서 메시가 모두 안 열렸다 → 점구름(가구도 점 안에 있다)으로
+            openedMesh = mesh
+            nextMesh = next
             self.room = room
             removedIds = removed
             objects = space.objects
-            names = Dictionary(space.objects.map { ($0.objectId, Fmt.objectLabel($0.category)) }, uniquingKeysWith: { a, _ in a })
+            // 미리 빼 본 가구는 장면을 다시 열어도(메시 대체판 · 점구름으로 바꿔 열 때 등) 계속 빼 둔다
+            if let ids = previewRemovedIds {
+                let keep = ids.filter { id in space.objects.contains { $0.objectId == id && $0.canRemove } }
+                previewRemovedIds = keep
+                self.room?.objects = space.objects.filter { !keep.contains($0.objectId) }
+            }
+            names = Fmt.objectNames(space.objects)
+            shots.reset()                               // 장면을 새로 여니 가구 사진도 새로 찍는다
             dimensionsText = Self.dimensionsText(space.roomDimensions, room)
 
             let prog: @Sendable (Double) -> Void = { [weak self] p in Task { @MainActor in self?.progress = p } }
             var meshURL: String?, splatURL: String?, pointsURL: String?
-            sceneIsMesh = mesh != nil
             // 실제로 여는 파일이 서버가 가구를 빼고 만든 것이면, 뺀 가구 자리를 뷰어가 다시 가리지 않게 알려 준다
             let sceneRemoved = (mesh ?? splat ?? points).map { roomStateFiles.contains($0) } == true ? removed : []
             if let m = mesh {
@@ -182,7 +254,7 @@ final class SpaceViewerModel: ObservableObject {
             // 방과 따로 온 가구 GLB. 하나를 못 받아도 방은 연다 (그 가구만 안 보인다).
             // 메시를 못 열어 점구름으로 여는 중이면 받지 않는다 (가구가 점 안에 들어 있고, 메모리를 아낀다)
             var objectModels: [String: String] = [:]
-            let modeled = avoidMesh ? [SceneObject]() : space.objects.filter { $0.modelUri != nil }
+            let modeled = meshDropped ? [SceneObject]() : space.objects.filter { $0.modelUri != nil }
             for (i, o) in modeled.enumerated() {
                 guard let uri = o.modelUri else { continue }
                 loading = "가구 모델 내려받는 중 (\(i + 1)/\(modeled.count))"
@@ -196,9 +268,11 @@ final class SpaceViewerModel: ObservableObject {
             let ready = await viewer.waitUntilReady()
             if isStale() { return }
             guard ready else { throw ViewerError("3D 뷰어를 시작하지 못했습니다 (인터넷 연결 확인)") }
+            viewer.call("setWalkOptions", WalkOptions.current)
             viewer.call("loadScene", ScenePayload(meshUrl: meshURL, objectModels: objectModels,
                                                   splatUrl: splatURL, pointsUrl: pointsURL, room: RoomPayload(room),
-                                                  objects: space.objects, removed: removed, sceneRemoved: sceneRemoved,
+                                                  objects: space.objects, removed: previewRemovedIds ?? removed,
+                                                  sceneRemoved: sceneRemoved,
                                                   glass: room.glass))
             viewer.call("setMode", mode.rawValue)
             viewer.call("setOverlay", overlay)
@@ -217,6 +291,13 @@ final class SpaceViewerModel: ObservableObject {
         }
     }
 
+    /// 열 방 메시 고르기: 이 기기에서 안 열린 판은 건너뛴다. 모두 안 열렸으면 nil(점구름으로),
+    /// 점구름도 없으면 마지막 판을 다시 열어 본다. next = 이것을 못 열면 다음에 열 판
+    nonisolated static func pickMesh(_ candidates: [String], failed: Set<String>, hasPoints: Bool) -> (mesh: String?, next: String?) {
+        let usable = candidates.filter { !failed.contains($0) }
+        return (usable.first ?? (hasPoints ? nil : candidates.last), usable.count > 1 ? usable[1] : nil)
+    }
+
     private func restorePlacements() async {
         let list: [Placement]
         if let initialPlacements {
@@ -232,8 +313,9 @@ final class SpaceViewerModel: ObservableObject {
     }
 
     private static func dimensionsText(_ d: RoomDimensions?, _ r: Room) -> String {
-        let w = d?.width ?? r.width, dp = d?.depth ?? r.depth, h = d?.height ?? (r.ceilingY - r.floorY)
-        let area = d?.area ?? w * dp
+        let f = r.footprint                                     // 벽으로 잰 크기가 있으면 그것 (서버 값은 축에 맞춘 범위일 수 있다)
+        let w = f?.width ?? d?.width ?? r.width, dp = f?.depth ?? d?.depth ?? r.depth, h = d?.height ?? (r.ceilingY - r.floorY)
+        let area = f?.area ?? d?.area ?? w * dp
         return String(format: "%.2f × %.2f m · 층고 %.2f m · ", w, dp, h) + Fmt.area(area)
     }
 
@@ -242,24 +324,33 @@ final class SpaceViewerModel: ObservableObject {
     private func handle(_ ev: ViewerEvent) {
         switch ev {
         case .ready: break
-        case .loaded: loading = nil; progress = nil
+        case .loaded:
+            loading = nil
+            progress = nil
+            if shotsWanted {
+                shotsWanted = false
+                requestShots()
+            }
+        case .objectShots(let urls): shots.set(urls)
         case .progress(let v): progress = v
         case .error(let m): error = m; loading = nil
         case .meshFailed(let m):
-            if !avoidMesh && hasMeshFallback {
-                avoidMesh = true
-                toast = "방 메시를 열지 못해 점구름으로 엽니다"
+            if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
+                failedMeshes.insert(cur)
+                toast = nextMesh != nil ? "방 메시를 열지 못해 다른 파일로 다시 엽니다" : "방 메시를 열지 못해 점구름으로 엽니다"
                 Task { await load(keepPlaced: !placed.isEmpty) }
             } else {
                 error = "방 메시를 열지 못했습니다" + (m.isEmpty ? "" : ": \(m)")
                 loading = nil
             }
         case .crashed:
-            // 뷰어가 메모리 부족 등으로 죽었다가 다시 떴다 (화면은 비어 있음). 메시였으면 점구름으로, 아니면 같은 장면으로 한 번 더 연다
+            // 뷰어가 메모리 부족 등으로 죽었다가 다시 떴다 (화면은 비어 있음).
+            // 메시였으면 다음 판(폰용 KTX2 → 48 MB 대체판) → 점구름 순서로, 아니면 같은 장면으로 한 번 더 연다
             crashCount += 1
-            if sceneIsMesh && hasMeshFallback && !avoidMesh {
-                avoidMesh = true
-                toast = "방 메시가 이 기기에서 너무 커서 점구름으로 다시 엽니다"
+            if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
+                failedMeshes.insert(cur)
+                toast = nextMesh != nil ? "방 메시가 이 기기에서 너무 커서 다른 파일로 다시 엽니다"
+                                        : "방 메시가 이 기기에서 너무 커서 점구름으로 다시 엽니다"
             } else if crashCount >= 2 {
                 error = "3D 뷰어가 계속 멈춥니다. 이 기기에서 열기에는 3D 파일이 너무 큰 것 같아요."
                 loading = nil
@@ -269,6 +360,9 @@ final class SpaceViewerModel: ObservableObject {
             }
             Task { await load(keepPlaced: !placed.isEmpty) }      // 놓아 둔 가구가 있으면 그대로, 없으면 저장된 배치를 다시 받는다
         case .select(let id): selectedId = id
+        case .mode(let m):                          // 뷰어에서 두 번 탭으로 바꿈 (뷰어는 이미 바뀌어 있다)
+            if let v = ViewMode(rawValue: m), v != mode { mode = v }
+        case .eye(let phase, let fraction): eyeTouch(fraction, phase: phase)
         case .furnitureLoaded: pushStates()
         case .bounds(let lo, let hi):
             // 서버가 방 구조를 안 준 방: 뷰어가 방 메시 크기에서 잡은 범위로 바닥 · 천장 · 가구를 놓을 수 있는 범위를 정한다
@@ -287,6 +381,25 @@ final class SpaceViewerModel: ObservableObject {
             placed[i].yaw = Self.normalize(yaw)
             recheckAll()
         }
+    }
+
+    // MARK: - 눈높이 바
+
+    /// 뷰어가 알려 준 눈높이 바 위의 손가락 (0 = 아래 ~ 1 = 위). 바 눈금대로 눈높이를 정해 기기에 남기고(@AppStorage 가 바를 다시 그림)
+    /// 뷰어에 보낸다. 앱이 3D 위에 그린 바는 실기기에서 터치를 못 받아서 뷰어가 그 자리 터치를 대신 넘겨준다 (11.20)
+    func eyeTouch(_ fraction: Double, phase: String) {
+        guard phase == "began" || phase == "moved" else {
+            eyeAdjusting = false
+            return
+        }
+        eyeAdjusting = true
+        let h = EyeHeightSlider.snapped(EyeHeightSlider.height(at: fraction, top: eyeHeightMax))
+        let d = UserDefaults.standard
+        let old = (d.object(forKey: WalkOptions.eyeKey) as? Double) ?? EyeHeightSlider.defaultHeight
+        guard abs(h - old) > 0.0001 else { return }
+        if h == EyeHeightSlider.defaultHeight { UISelectionFeedbackGenerator().selectionChanged() }   // 기본값에 붙을 때 톡
+        d.set(h, forKey: WalkOptions.eyeKey)
+        viewer.call("setEyeHeight", h)
     }
 
     // MARK: - 가구 배치
@@ -379,6 +492,19 @@ final class SpaceViewerModel: ObservableObject {
         return d
     }
 
+    // MARK: - 가구 사진
+
+    /// 가구 구분 · 가구 빼기를 열 때 부른다. 이 장면에서 아직 안 찍었으면 뷰어에 찍어 달라고 한다 (장면을 여는 중이면 다 연 뒤에)
+    func requestShots() {
+        guard !objects.isEmpty, shots.images.isEmpty, !shots.isTaking else { return }
+        guard loading == nil else {
+            shotsWanted = true
+            return
+        }
+        shots.isTaking = true
+        viewer.call("objectShots", [String](), 480, 360)
+    }
+
     // MARK: - 가구 구분 (중개사) · 가구 빼 보기 (모두)
 
     /// 가구 구분 화면에서 고르는 대로 3D 테두리 색만 바꿔 보여 준다 (저장 전)
@@ -391,9 +517,15 @@ final class SpaceViewerModel: ObservableObject {
         for o in objects { viewer.call("setObjectOwnership", o.objectId, o.ownershipType ?? "") }
     }
 
-    /// 가구 빼 보기에서 고른 가구를 3D 에서 미리 숨긴다. nil 이면 지금 상태대로 되돌린다
-    func previewRemoval(_ ids: [String]?) {
-        viewer.call("setRemovedObjects", ids ?? removedIds)
+    /// 가구 빼 보기에서 고른 가구를 3D 에서 숨기고 충돌 판정에서도 뺀다. 창을 닫아도 그대로 둔다 (다시 열어 고르면 바뀐다)
+    func previewRemoval(_ ids: [String]) {
+        previewRemovedIds = ids
+        viewer.call("setRemovedObjects", ids)
+        if var r = room {
+            r.objects = objects.filter { !ids.contains($0.objectId) }
+            room = r
+            recheckAll()
+        }
     }
 
     /// 가구 구분 · 버전만 다시 받는다 (씬과 배치한 가구는 그대로 둔다)
@@ -403,18 +535,28 @@ final class SpaceViewerModel: ObservableObject {
             if let old = spaceVersion, let new = space.spaceVersion, old != new {
                 // 그 사이 다시 촬영됨: 벽 · 씬부터 바뀌었으니 현재 모습으로 전부 다시 연다
                 stateKind = .current
+                previewRemovedIds = nil
                 await load()
                 return
             }
             spaceVersion = space.spaceVersion
             objectsVersion = space.objectsVersion
             objects = space.objects
+            names.merge(Fmt.objectNames(space.objects)) { _, new in new }
             for o in space.objects {
-                names[o.objectId] = Fmt.objectLabel(o.category)
                 viewer.call("setObjectOwnership", o.objectId, o.ownershipType ?? "")
             }
+            if let ids = previewRemovedIds {
+                // 구분이 바뀌어 더는 뺄 수 없게 된 가구는 미리보기에서도 되돌린다
+                let keep = ids.filter { id in space.objects.contains { $0.objectId == id && $0.canRemove } }
+                if keep != ids {
+                    previewRemovedIds = keep
+                    viewer.call("setRemovedObjects", keep)
+                }
+            }
             if var r = room {
-                r.objects = space.objects.filter { !removedIds.contains($0.objectId) }
+                let hidden = Set(previewRemovedIds ?? removedIds)
+                r.objects = space.objects.filter { !hidden.contains($0.objectId) }
                 room = r
                 recheckAll()
             }
@@ -457,11 +599,13 @@ final class SpaceViewerModel: ObservableObject {
 
     func showRoomState(_ roomStateId: String) async {
         stateKind = .movein(roomStateId)
+        previewRemovedIds = nil                 // 서버가 만든 입주 예상으로 바꾸면 미리 빼 본 것은 버린다
         await load(keepPlaced: true)
     }
 
     func showCurrent() async {
         stateKind = .current
+        previewRemovedIds = nil
         await load(keepPlaced: true)
     }
 }

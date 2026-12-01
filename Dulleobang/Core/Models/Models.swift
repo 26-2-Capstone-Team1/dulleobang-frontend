@@ -49,14 +49,47 @@ struct AIJob: Codable {
     @FlexibleOptionalID var roomStateId: String? = nil     // ROOM_OBJECT_REMOVAL 완료 시
     var error: JobFailure? = nil       // 실패 원인 {code, message, retryable}
     var isDone: Bool { status == "COMPLETED" }
-    /// 실패했을 때 보여 줄 문구: 아는 원인 코드는 한국어로, 아니면 서버가 보낸 message
+    /// 실패했을 때 보여 줄 문구. AI 가 보낸 사용자용 한국어 문장(error.message · message)이 있으면 그대로 쓴다 — 가구를 못 찾음 ·
+    /// 크기를 못 잼(SCALE_UNRELIABLE, 크기를 지어내지 않으려고 일부러 멈춤) · 촬영 중 가구가 움직임 같은 것 (AI 팀 11.30).
+    /// 한국어 문장이 없으면 아는 원인 코드는 앱 문구로, 대기열 3시간 초과("AI queue wait exceeded 180 minutes.")도, 아니면 서버가 보낸 message
     var failureMessage: String? {
+        if status.uppercased().hasPrefix("CANCEL") { return "작업을 취소했어요. 같은 대상을 다시 촬영해 올릴 수 있어요." }
+        for text in [error?.message, message] {
+            if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), t.unicodeScalars.contains(where: { (0xAC00...0xD7A3).contains($0.value) }) {
+                return t
+            }
+        }
         if let code = error?.code, let text = ServerErrorText.jobFailure[code] { return text }
+        if [message, error?.message].contains(where: { $0?.lowercased().contains("queue wait exceeded") == true }) {
+            return ServerErrorText.queueTimeout
+        }
         return message
     }
     /// 끝났지만 결과가 없는 상태 (취소도 여기에 넣어야 폴링이 멈춘다)
-    var isFailed: Bool { status == "FAILED" || status == "CANCELED" }
+    var isFailed: Bool { ["FAILED", "CANCELED", "CANCELLED"].contains(status.uppercased()) }
+    /// AI 가 아직 손대지 않은 작업 (대기열). 오래 머물면 취소해 같은 대상을 다시 올릴 수 있다 (409 ACTIVE_JOB_EXISTS 해소)
+    var isQueued: Bool { ["QUEUED", "RETRY_WAIT"].contains(status.uppercased()) }
+    /// 상태를 사람 말로
+    var statusLabel: String {
+        switch status.uppercased() {
+        case "QUEUED": return "대기 중"
+        case "RUNNING", "PROCESSING": return "처리 중"
+        case "RETRY_WAIT": return "다시 시도 대기 중"
+        case "COMPLETED": return "완료"
+        case "FAILED": return "실패"
+        case "CANCELED", "CANCELLED": return "취소됨"
+        default: return status
+        }
+    }
     var percent: Int? { progress.map { Int($0.rounded()) } }
+    /// 촬영본을 올린 뒤 화면에 보여 주는 한 줄: "AI 처리 대기 중" · "AI 처리 중 40%" ("AI 처리 처리 중" 으로 겹쳐 나오던 것, 11.22)
+    var processingText: String {
+        switch status.uppercased() {
+        case "QUEUED": return "AI 처리 대기 중"
+        case "RETRY_WAIT": return "AI 처리 다시 시도 대기 중"
+        default: return "AI 처리 중" + (percent.map { " \($0)%" } ?? "")
+        }
+    }
 }
 
 struct Accepted: Codable {             // 202 Accepted
@@ -277,14 +310,39 @@ struct SceneObject: Codable, Identifiable {
     var isPersonal: Bool { ownershipType == "PERSONAL" }
     var isRentalOption: Bool { ownershipType == "RENTAL_OPTION" }
     var isUnclassified: Bool { ownershipType == nil || ownershipType == "UNKNOWN" }
-    var isFixture: Bool { !(removable ?? !Self.fixtureCategories.contains(category)) }
+    var isFixture: Bool {
+        if Self.neverFixture.contains(category) { return false }
+        return !(removable ?? !Self.fixtureCategories.contains(category))
+    }
     /// 입주 상태에서 뺄 수 있는 가구: 중개사가 개인 가구로 구분했고 고정 설비가 아닌 것 (명세 v1: PERSONAL + removable)
     var canRemove: Bool { isPersonal && !isFixture }
 
+    /// 서버가 removable: false 로 보내도 고정 설비로 보지 않는 종류. 침대를 고정 설비로 보내는 서버 응답이 있어서 (실서버 시험 매물, 11.19)
+    static let neverFixture: Set<String> = ["bed"]
     /// RoomPlan 종류 중 빼는 게 말이 안 되는 고정 설비
     static let fixtureCategories: Set<String> = ["sink", "toilet", "bathtub", "fireplace", "stairs", "stove", "oven", "dishwasher"]
     /// 서버가 objects 에 유리를 섞어 보낼 때의 종류. 가구가 아니므로 SpaceResponse.glass 로 옮긴다
     static let glassCategory = "glass"
+
+    /// 내 가구로 가져올 때의 가구 종류 (내 가구는 bed · desk · sofa · closet · storage · chair · other)
+    var furnitureCategory: String {
+        switch category.lowercased() {
+        case "bed": return "bed"
+        case "table", "desk": return "desk"
+        case "sofa": return "sofa"
+        case "chair": return "chair"
+        case "closet", "wardrobe": return "closet"
+        case "storage", "shelf", "cabinet": return "storage"
+        default: return "other"
+        }
+    }
+}
+
+/// POST /furniture/object-imports — 내가 촬영한 방에서 개인 가구로 정한 가구를 내 가구로 가져온다 (11.20, 백엔드 연결 전)
+struct ObjectImportRequest: Codable {
+    struct Item: Codable { var objectId: String; var name: String; var category: String }
+    var listingId: String
+    var objects: [Item]
 }
 
 /// 서버(AI)가 LiDAR 로 찾은 투명 유리 하나 (tools/capture/glass_tools.py 가 만드는 glass.json 의 objects 와 같은 모양).
@@ -312,10 +370,23 @@ struct SpaceResponse: Codable {
     /// 방 메시: room.glb (또는 면이 있는 PLY · OBJ). AI 팀 메시 파이프라인(export_space.py)의 결과, ARKit 좌표 그대로.
     /// 있으면 3dgsUri · pointsUri 보다 먼저 쓴다. 가구는 objects[].modelUri 로 따로 온다
     var meshUri: String? = nil
+    /// 폰용 방 메시 (선택, AI 팀 11.20): 텍스처를 KTX2(Basis)로 압축한 판. 폰에서는 이것을 가장 먼저 연다
+    var meshMobileUri: String? = nil
+    /// 폰용 방 메시를 이 기기에서 못 열 때(뷰어가 죽음 · 읽기 실패) 여는 판 (선택, 약 48 MB). 이것도 안 되면 점구름으로
+    var meshFallbackUri: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case threeDgsUri = "3dgsUri", pointsUri, roomGeometry, roomDimensions, objects, collisionGeometryUri
-        case spaceVersion, objectsVersion, glass, meshUri
+        case spaceVersion, objectsVersion, glass, meshUri, meshMobileUri, meshFallbackUri
+    }
+
+    /// 이 앱(폰)에서 열어 볼 방 메시 순서: 폰용 KTX2 판 → 대체판(48 MB). 폰용 판이 없으면 meshUri 가 첫째.
+    /// 폰용 판이 있으면 meshUri(PC 용 고해상도일 수 있다)는 쓰지 않는다. 모두 못 열면 점구름(pointsUri · 3dgsUri)으로 간다
+    var phoneMeshCandidates: [String] {
+        func given(_ u: String?) -> String? { u.flatMap { $0.isEmpty ? nil : $0 } }
+        var out: [String] = []
+        for case let u? in [given(meshMobileUri) ?? given(meshUri), given(meshFallbackUri)] where !out.contains(u) { out.append(u) }
+        return out
     }
 }
 
@@ -334,7 +405,10 @@ extension SpaceResponse {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         threeDgsUri = try c.decodeIfPresent(String.self, forKey: .threeDgsUri)
         pointsUri = try c.decodeIfPresent(String.self, forKey: .pointsUri)
-        meshUri = (try? LooseContainer(decoder))?.string("meshUri", "meshUrl", "roomMeshUri", "roomUri")
+        let loose = try? LooseContainer(decoder)
+        meshUri = loose?.string("meshUri", "meshUrl", "roomMeshUri", "roomUri")
+        meshMobileUri = loose?.string("meshMobileUri", "meshMobileUrl", "mobileMeshUri")
+        meshFallbackUri = loose?.string("meshFallbackUri", "meshFallbackUrl", "fallbackMeshUri")
         roomGeometry = try c.decodeIfPresent(RoomGeometry.self, forKey: .roomGeometry)
         roomDimensions = try c.decodeIfPresent(RoomDimensions.self, forKey: .roomDimensions)
         let all = try c.decodeIfPresent([SceneObject].self, forKey: .objects) ?? []
@@ -398,12 +472,318 @@ struct Furniture: Codable, Identifiable, Hashable {
     var boundingBox: BoundingBox?
     var collisionMeshUri: String?
     var thumbnailUri: String?
-    var isReady: Bool { modelUri != nil && dimensions != nil && (status == nil || status == "COMPLETED") }
+    var activeJobId: String? = nil     // 진행 중인 AI 작업 (가구 촬영 처리). 대기열에 오래 머물면 앱에서 취소할 수 있다
+    /// 서버마다 완료를 COMPLETED · READY 로 다르게 준다 (명세 v1 은 READY)
+    var isReady: Bool { modelUri != nil && dimensions != nil && (status == nil || status == "COMPLETED" || status == "READY") }
     var label: String { name ?? category ?? furnitureId }
+    var isFailed: Bool { status?.uppercased() == "FAILED" }
+    /// 내 가구 목록에서 촬영으로 이어 갈 가구: 등록만 하고 아직 안 찍음(DRAFT) → "촬영하기",
+    /// 3D 를 못 만들었거나(FAILED) 처리를 취소함 → "다시 촬영" (AI 팀 11.30: 실패하면 이유를 보여 주고 다시 촬영으로)
+    var captureAction: String? {
+        guard !isReady, activeJobId == nil else { return nil }
+        switch status?.uppercased() {
+        case "DRAFT": return "촬영하기"
+        case "FAILED", "CANCELED", "CANCELLED": return "다시 촬영"
+        default: return nil
+        }
+    }
 }
 
-struct CreateFurnitureRequest: Codable { var name: String; var category: String }
+/// POST /furniture. measuredDimensions = 줄자로 잰 크기(m, 선택): 촬영으로 크기를 확실히 재지 못해도(SCALE_UNRELIABLE) 이 크기로 3D 가 나온다 (AI 팀 11.30)
+struct CreateFurnitureRequest: Codable {
+    var name: String
+    var category: String
+    var measuredDimensions: Dimensions? = nil
+}
 struct CreateFurnitureResponse: Codable { @FlexibleID var furnitureId: String }
+
+extension Furniture {
+    /// 앱 형식(modelUri · dimensions · thumbnailUri)과 명세 형식(model{modelAsset, collisionAsset, dimensions, boundingBox} ·
+    /// thumbnail AssetRef)을 모두 받는다. 카탈로그에서 넣은 가구(POST /furniture/from-catalog)도 같은 Furniture 다 (11.20)
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        guard let id = c.id("furnitureId", "id") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "가구 번호가 없습니다"))
+        }
+        let model = c.value(FurnitureModelInfo.self, "model", "activeModel")
+        _furnitureId = FlexibleID(wrappedValue: id)
+        name = c.string("name")
+        category = c.string("category")
+        status = c.string("status")
+        modelUri = c.string("modelUri", "modelUrl") ?? model?.modelUri
+        dimensions = c.value(Dimensions.self, "dimensions") ?? model?.dimensions
+            ?? c.value(Dimensions.self, "measuredDimensions")
+        boundingBox = c.value(BoundingBox.self, "boundingBox") ?? model?.boundingBox
+        collisionMeshUri = c.string("collisionMeshUri") ?? model?.collisionAsset?.uri
+        thumbnailUri = c.string("thumbnailUri", "thumbnailUrl") ?? c.value(AssetRef.self, "thumbnail")?.url
+            ?? c.value([AssetRef].self, "photos")?.first?.url
+        activeJobId = c.id("activeJobId", "currentJobId")
+    }
+
+    /// 가구 종류를 앱 종류 하나로: 서버 열거(BED · WARDROBE · SHELF · TABLE …, 대문자)와 앱 값(bed · closet · storage …) 모두
+    /// → bed · sofa · desk · chair · closet · storage · other
+    static func kind(_ raw: String?) -> String {
+        let k = (raw ?? "").trimmed.lowercased()
+        switch k {
+        case "bed": return "bed"
+        case "sofa": return "sofa"
+        case "desk", "table": return "desk"
+        case "chair": return "chair"
+        case "closet", "wardrobe": return "closet"
+        case "storage", "shelf", "cabinet": return "storage"
+        default: break
+        }
+        if k.contains("sofa") || k.contains("couch") { return "sofa" }
+        if k.contains("bed") { return "bed" }
+        if k.contains("desk") || k.contains("table") { return "desk" }
+        if k.contains("chair") || k.contains("stool") { return "chair" }
+        if k.contains("wardrobe") || k.contains("closet") { return "closet" }
+        if ["storage", "shelf", "cabinet", "drawer", "dresser", "bookcase"].contains(where: { k.contains($0) }) { return "storage" }
+        return "other"
+    }
+}
+
+// MARK: - 서버 파일 참조 · 가구 모델 (명세 v1 · v1.1)
+
+/// 서버 파일 참조 (명세 AssetRef {fileId, contentType, byteSize, sha256, format} + v1.1 의 url · urlExpiresAt).
+/// 앱은 url(서명 주소)을 바로 쓰고, url 이 없으면 "asset:<fileId>" 로 적어 두었다가 열 때 GET /assets/{fileId}/download 로 주소를 받는다.
+/// 주소 문자열 하나만 와도 받는다
+struct AssetRef: Decodable, Hashable {
+    var fileId: String?
+    var url: String?
+    var urlExpiresAt: String?
+    var contentType: String?
+    var byteSize: Int?
+    var sha256: String?
+    var format: String?
+
+    static let scheme = "asset:"
+
+    /// 뷰어 · 내려받기에 쓰는 주소 (url, 없으면 asset:<fileId>). 썸네일처럼 바로 그려야 하는 곳은 url 만 쓴다
+    var uri: String? { url ?? fileId.map { Self.scheme + $0 } }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let text = try? single.decode(String.self) {
+            url = text.isEmpty ? nil : text
+            return
+        }
+        let c = try LooseContainer(decoder)
+        fileId = c.id("fileId", "id")
+        url = c.string("url", "downloadUrl", "signedUrl", "uri", "href")
+        urlExpiresAt = c.string("urlExpiresAt", "expiresAt")
+        contentType = c.string("contentType", "mimeType")
+        byteSize = c.int("byteSize", "size")
+        sha256 = c.string("sha256")
+        format = c.string("format")
+    }
+}
+
+/// GET /assets/{fileId}/download 응답 ({url} 또는 주소 문자열)
+struct AssetDownload: Decodable {
+    var url: String
+
+    init(from decoder: Decoder) throws {
+        if let text = try? decoder.singleValueContainer().decode(String.self) {
+            url = text
+            return
+        }
+        let c = try LooseContainer(decoder)
+        guard let u = c.string("url", "downloadUrl", "signedUrl", "uri") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "다운로드 주소가 없습니다"))
+        }
+        url = u
+    }
+}
+
+/// 명세의 가구 모델 (Furniture.model · 카탈로그 상세의 model): GLB · 충돌 메시 AssetRef 와 치수
+struct FurnitureModelInfo: Decodable, Hashable {
+    var modelAsset: AssetRef?
+    var collisionAsset: AssetRef?
+    var dimensions: Dimensions?
+    var boundingBox: BoundingBox?
+    var modelVersion: Int?
+    var directUri: String?             // AssetRef 대신 주소 문자열(modelUri)로 오는 경우
+
+    var modelUri: String? { modelAsset?.uri ?? directUri }
+
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        modelAsset = c.value(AssetRef.self, "modelAsset", "glbAsset", "asset")
+        collisionAsset = c.value(AssetRef.self, "collisionAsset")
+        dimensions = c.value(Dimensions.self, "dimensions")
+        boundingBox = c.value(BoundingBox.self, "boundingBox")
+        modelVersion = c.int("modelVersion", "version")
+        directUri = c.string("modelUri", "modelUrl")
+    }
+}
+
+// MARK: - 이케아 카탈로그 (11.20)
+
+/// 카탈로그 가구 한 개 (GET /catalog/furniture · /catalog/furniture/{catalogId}).
+/// 고르면 POST /furniture/from-catalog 로 바로 내 가구가 된다 (촬영 · 3D 만들기 없음). model 은 상세에만 온다
+struct CatalogItem: Decodable, Identifiable, Hashable {
+    var id: String { catalogId }
+    var catalogId: String
+    var brand: String? = nil
+    var article: String? = nil         // 품번
+    var name: String
+    var category: String? = nil        // 서버 열거 (CHAIR · SHELF …)
+    var dimensions: Dimensions? = nil  // 미터
+    var thumbnailUri: String? = nil    // thumbnail(AssetRef).url
+    var sourceUrl: String? = nil       // 상품 페이지
+    var model: FurnitureModelInfo? = nil
+
+    /// 앱 종류 (bed · sofa · desk · chair · closet · storage · other)
+    var kind: String { Furniture.kind(category) }
+
+    /// 상품 페이지 (http(s) 일 때만)
+    var sourceLink: URL? {
+        guard let s = sourceUrl, let u = URL(string: s), let scheme = u.scheme?.lowercased(), scheme.hasPrefix("http") else { return nil }
+        return u
+    }
+}
+
+extension CatalogItem {
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        guard let id = c.id("catalogId", "id") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "카탈로그 번호가 없습니다"))
+        }
+        let model = c.value(FurnitureModelInfo.self, "model")
+        catalogId = id
+        brand = c.string("brand")
+        article = c.string("article", "articleNumber", "sku")
+        name = c.string("name", "title") ?? article ?? id
+        category = c.string("category")
+        dimensions = c.value(Dimensions.self, "dimensions") ?? model?.dimensions
+        thumbnailUri = c.value(AssetRef.self, "thumbnail")?.url ?? c.string("thumbnailUri", "thumbnailUrl", "imageUrl")
+        sourceUrl = c.string("sourceUrl", "productUrl")
+        self.model = model
+    }
+}
+
+/// 카탈로그 목록 한 쪽: 명세 목록 형식 {items, page{nextCursor, hasNext}} · 배열 · {data: […]} 모두.
+/// 못 읽는 항목 하나 때문에 목록 전체가 안 보이지 않게 그 항목만 건너뛴다
+struct CatalogPage: Decodable {
+    var items: [CatalogItem]
+    var nextCursor: String?
+
+    init(items: [CatalogItem], nextCursor: String? = nil) {
+        self.items = items
+        self.nextCursor = nextCursor
+    }
+
+    init(from decoder: Decoder) throws {
+        items = try FlexibleList<LossyItem<CatalogItem>>(from: decoder).items.compactMap(\.value)
+        nextCursor = nil
+        guard let c = try? LooseContainer(decoder) else { return }
+        if let page = c.value(CatalogPageInfo.self, "page", "pageInfo") {
+            nextCursor = page.hasNext == false ? nil : page.nextCursor
+        } else {
+            nextCursor = c.string("nextCursor")
+        }
+    }
+}
+
+struct CatalogPageInfo: Decodable {
+    var nextCursor: String?
+    var hasNext: Bool?
+
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        nextCursor = c.string("nextCursor", "cursor", "next")
+        hasNext = c.value(Bool.self, "hasNext", "hasMore")
+    }
+}
+
+/// 배열 안에서 못 읽는 항목은 nil 로 (목록이 통째로 깨지지 않게)
+struct LossyItem<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+/// POST /furniture/from-catalog — 카탈로그 가구를 내 가구로 (이름을 바꿀 때만 name)
+struct FromCatalogRequest: Codable {
+    var catalogId: String
+    var name: String? = nil
+}
+
+// MARK: - 사진으로 가구 만들기 (온라인 가구 · SAM 3D, 11.20)
+
+/// 생성 작업 상태 (GET /furniture/sam3d-jobs/{id}). 생성 API 는 백엔드가 SAM 3D 서버에 잇는 중이라 필드 이름을 넉넉히 받는다
+struct Sam3DJob: Decodable {
+    var jobId: String
+    var status: String                 // QUEUED | RUNNING | COMPLETED | FAILED
+    var progress: Double?              // 0–100
+    var studioJobId: String?           // 저장(sam3d-imports)에 넘길 작업 번호. 따로 안 오면 jobId
+    var modelUri: String?
+    var message: String?
+
+    var importId: String { studioJobId ?? jobId }
+    var isDone: Bool { ["COMPLETED", "SUCCEEDED", "SUCCESS", "DONE", "READY"].contains(status.uppercased()) }
+    var isFailed: Bool { ["FAILED", "ERROR", "CANCELED", "CANCELLED"].contains(status.uppercased()) }
+    var percent: Int? { progress.map { Int($0.rounded()) } }
+
+    init(jobId: String, status: String, progress: Double? = nil, studioJobId: String? = nil,
+         modelUri: String? = nil, message: String? = nil) {
+        self.jobId = jobId; self.status = status; self.progress = progress
+        self.studioJobId = studioJobId; self.modelUri = modelUri; self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        guard let id = c.id("jobId", "studioJobId", "id") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "작업 번호가 없습니다"))
+        }
+        jobId = id
+        status = c.string("status", "state") ?? "QUEUED"
+        progress = c.value(Double.self, "progress", "percent")
+        studioJobId = c.id("studioJobId")
+        modelUri = c.string("modelUri", "modelUrl", "glbUri", "glbUrl", "resultUri")
+        message = c.string("errorMessage", "message", "error")
+    }
+}
+
+/// POST /furniture/sam3d-jobs 본문 (백엔드 11.21): 칠한 가구만 남긴 RGBA PNG(data:image/png;base64,…) · 이름 · 실제 크기(m).
+/// 흰색(칠한 곳) = 원본 색, 검정 = 투명. 마스크 · 상자(boundingBox)는 보내지 않는다 → 202 {studioJobId}
+struct Sam3DJobRequest: Codable {
+    var name: String
+    var image: String
+    var dimensions: Dimensions
+}
+
+/// POST /furniture/sam3d-imports — 완성된 모델과 치수를 내 가구로 저장 (백엔드 구현 완료, 11.20)
+struct Sam3DImportRequest: Codable { var studioJobId: String; var name: String; var category: String }
+
+/// 사진으로 만드는 중인 가구. 앱을 닫았다 열어도 이어서 저장할 수 있게 기기에 적어 둔다
+struct Sam3DPending: Codable, Identifiable, Hashable {
+    var id: String { jobId }
+    var jobId: String
+    var name: String
+    var category: String
+    var dims: Dimensions
+    var thumbnail: Data?               // 고른 사진의 가구 부분 (작게)
+    var createdAt: Date
+    /// 저장 요청의 Idempotency-Key. 저장을 다시 눌러도 서버가 한 번만 저장하게 같은 키를 쓴다 (대문자 종류로 다시 보낼 때는 둘째 키)
+    var saveKey = UUID().uuidString.lowercased()
+    var saveKeyUpper = UUID().uuidString.lowercased()
+}
+
+enum Sam3DPendingStore {
+    /// 서버 · 데모와 계정마다 따로
+    private static var key: String {
+        "sam3dPending.\(AppConfig.shared.useMockData ? "demo" : "server").\(AppConfig.shared.userId ?? "-")"
+    }
+    static func all() -> [Sam3DPending] {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([Sam3DPending].self, from: data)) ?? []
+    }
+    static func add(_ p: Sam3DPending) { write([p] + all().filter { $0.jobId != p.jobId }) }
+    static func remove(_ jobId: String) { write(all().filter { $0.jobId != jobId }) }
+    private static func write(_ list: [Sam3DPending]) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(list), forKey: key)
+    }
+}
 
 // MARK: - 배치
 

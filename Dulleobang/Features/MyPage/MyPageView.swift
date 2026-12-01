@@ -21,7 +21,7 @@ private struct MyPageContent: View {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 shortcutTiles
-                CompareBanner(title: "내 가구로 맞는 방 찾기", subtitle: "관심 매물에 내 침대 · 책상을 자동으로 놓아 비교해요")
+                CompareBanner(title: "내 가구로 맞는 방 찾기", subtitle: "관심 매물에 내 가구를 자동으로 놓아 비교해요")
 
                 if let agent = session.agent {
                     if agent.isApproved {
@@ -35,14 +35,6 @@ private struct MyPageContent: View {
                     }
                 }
 
-                if !session.isBroker {
-                    // 중개사가 아니어도 본인 집을 매물로 올릴 수 있다
-                    GroupCard {
-                        Button { navigate(.register) } label: { NavRowLabel(title: "내 집 매물 올리기") }
-                    }
-                    .buttonStyle(.plain)
-                }
-
                 GroupCard {
                     if let url = mailURL {
                         Link(destination: url) { NavRowLabel(title: "문의하기") }
@@ -50,7 +42,7 @@ private struct MyPageContent: View {
                     }
                     if !session.isBroker {
                         NavigationLink(value: session.agent == nil || session.agent?.isRejected == true ? AppRoute.agentVerify : AppRoute.agentInfo) {
-                            NavRowLabel(title: "중개사 인증 신청", value: "인증 표시", valueColor: DB.sub)
+                            NavRowLabel(title: "중개사 인증 신청")
                         }
                         RowDivider()
                     }
@@ -81,7 +73,7 @@ private struct MyPageContent: View {
             Button("탈퇴하기", role: .destructive) { Task { await deleteAccount() } }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("계정과 계정에 딸린 정보가 서버에서 삭제되고 되돌릴 수 없습니다.")
+            Text("계정과 내가 올린 매물 · 3D 파일 · 채팅이 서버에서 모두 삭제되고 되돌릴 수 없습니다.")
         }
         .errorAlert($error)
     }
@@ -90,7 +82,7 @@ private struct MyPageContent: View {
         do {
             try await session.deleteAccount()
         } catch let e as APIError where e.isMissingEndpoint {
-            self.error = "서버에 아직 탈퇴 기능이 없습니다. 백엔드가 준비하면 다시 시도해 주세요. (\(e.status))"
+            self.error = "아직 탈퇴 기능이 준비되지 않았어요"
         } catch {
             if !error.isCancellation { self.error = error.userMessage }
         }
@@ -239,8 +231,9 @@ struct AgentVerifyView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("중개인 인증").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
-                    Text("인증을 완료하면\n매물 등록 기능을 사용할 수 있습니다.").font(.subheadline).foregroundStyle(DB.sub)
+                    Text("중개사 인증").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
+                    // 매물은 인증 없이도 올릴 수 있다 (집주인 직접 등록). 인증은 '인증 중개사' 표시를 받는 절차
+                    Text("인증을 받으면 올린 매물에\n‘인증 중개사’ 표시가 붙어요.").font(.subheadline).foregroundStyle(DB.sub)
                 }
                 FieldBlock(title: "이름") { DBTextField(placeholder: "입력하기", text: $name) }
                 FieldBlock(title: "중개사 번호") { DBTextField(placeholder: "입력하기", text: $license, keyboard: .numberPad) }
@@ -259,7 +252,7 @@ struct AgentVerifyView: View {
             Button {
                 Task { await submit() }
             } label: {
-                if busy { ProgressView().tint(Color.white) } else { Text("인증 완료하기") }
+                if busy { ProgressView().tint(Color.white) } else { Text("인증 신청하기") }     // 보내면 심사 중이 된다 (전에는 "인증 완료하기")
             }
             .buttonStyle(.dbPrimary)
             .disabled(!canSubmit)
@@ -379,7 +372,7 @@ struct AgentInfoView: View {
                     .padding(16)
                     .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 16))
                 } else {
-                    EmptyStateView(icon: "person.text.rectangle", title: "인증 정보가 없습니다", message: "마이페이지 › 중개사 신청하기에서 인증을 신청해 주세요.")
+                    EmptyStateView(icon: "person.text.rectangle", title: "인증 정보가 없습니다", message: "마이페이지 › 중개사 인증 신청에서 신청해 주세요.")
                 }
             }
             .padding(.horizontal, 24)
@@ -399,9 +392,9 @@ struct AgentInfoView: View {
 
     private var subtitle: String {
         guard let a = session.agent else { return "" }
-        if a.isApproved { return "인증된 정보로\n매물을 등록하고 관리할 수 있습니다." }
+        if a.isApproved { return "인증이 끝났습니다.\n올린 매물에 ‘인증 중개사’ 표시가 붙어요." }
         if a.isRejected { return "인증이 반려되었습니다.\n사유를 확인하고 다시 신청해 주세요." }
-        return "제출한 정보를 확인하고 있습니다.\n승인되면 매물 등록 기능이 열립니다."
+        return "제출한 정보를 확인하고 있습니다.\n승인되면 올린 매물에 ‘인증 중개사’ 표시가 붙어요."
     }
 
     private func badge(_ a: AgentProfile) -> some View {
@@ -558,7 +551,7 @@ struct NotificationsView: View {
                 Text("알림").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                 if session.unreadRooms.isEmpty {
                     EmptyStateView(icon: "bell", title: "새 알림이 없습니다",
-                                   message: "안 읽은 채팅이 생기면 여기에 보여 드립니다. 3D 공간 생성 완료 · 중개사 인증 결과도 여기에서 알려 드릴 예정입니다.")
+                                   message: "안 읽은 채팅이 생기면 여기에 보여 드립니다.")
                 } else {
                     ForEach(session.unreadRooms) { r in
                         NavigationLink(value: AppRoute.chat(r.chatId)) {

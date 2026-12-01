@@ -6,6 +6,7 @@ struct CaptureFlowView: View {
     @StateObject private var model: CaptureFlowModel
     private let onFinish: () -> Void
     private let onCaptured: ((CapturedSpace) -> Void)?
+    @State private var confirmCancelJob = false
     @Environment(\.dismiss) private var dismiss
 
     init(target: CaptureFlowModel.Target, onFinish: @escaping () -> Void = {},
@@ -56,6 +57,12 @@ struct CaptureFlowView: View {
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
         .statusBarHidden()
+        .confirmationDialog("대기 중인 작업을 취소할까요?", isPresented: $confirmCancelJob, titleVisibility: .visible) {
+            Button("작업 취소", role: .destructive) { Task { await model.cancelJob() } }
+            Button("계속 기다리기", role: .cancel) {}
+        } message: {
+            Text("AI 가 아직 시작하지 않은 작업이에요. 취소하면 같은 대상을 다시 촬영해 올릴 수 있어요.")
+        }
         .alert(model.notice ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("확인", role: .cancel) {}
         }
@@ -118,8 +125,8 @@ struct CaptureFlowView: View {
             if model.phase == .ready { PreScanChecklist(kind: model.kind) }   // 촬영 전 확인 (시작 전 화면만)
             if model.phase == .recording, let gap = model.stats.coverageGap {
                 CoverageGapBanner(info: gap)                                 // 덜 찍힌 곳: 화살표 + 한 줄 (미니맵의 주황색 동그라미 쪽)
-            } else {
-                Text(model.phase == .ready ? readyHint : model.stats.hint)
+            } else if let text = model.phase == .ready ? readyHint : model.stats.hint {
+                Text(text)
                     .font(.callout).multilineTextAlignment(.center)
                     .padding(12).frame(maxWidth: .infinity)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -127,7 +134,7 @@ struct CaptureFlowView: View {
 
             if model.phase == .recording {
                 HStack(spacing: 16) {
-                    Label("\(model.stats.kept)장", systemImage: "photo.stack")
+                    Label(Self.keptText(model.stats.kept, kind: model.kind), systemImage: "photo.stack")
                     Label(String(format: "%.1f m", model.stats.spanM), systemImage: "figure.walk")
                         .accessibilityLabel("이동 범위 \(String(format: "%.1f", model.stats.spanM)) 미터")
                     if let floor = model.stats.floorCoverage {
@@ -177,15 +184,21 @@ struct CaptureFlowView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.stats.furnitureTip)
     }
 
-    private var readyHint: String {
+    /// 촬영 중 사진 수. 가구는 서버 한도(300장)를 넘으면 '312→300장' — 끝낼 때 고르게 솎아 300장만 보낸다
+    nonisolated static func keptText(_ kept: Int, kind: CaptureKind) -> String {
+        let cap = AppConfig.shared.furnitureMaxFrames
+        return kind == .furniture && kept > cap ? "\(kept)→\(cap)장" : "\(kept)장"
+    }
+
+    /// 시작 전 화면의 한 줄. 위 '촬영 전 확인' 과 같은 말은 적지 않는다 (가구 촬영은 그래서 없다, 11.22)
+    private var readyHint: String? {
         switch model.kind {
         case .room:
             return model.useRoomPlan
-                ? "방을 천천히 한 바퀴 걸으며 찍어 주세요. 나머지는 화면 안내를 따르면 돼요.\n"
-                    + "가구는 하나씩 전체가 한 화면에 들어오게도 찍어 주세요 (위 목록이 ✓ 로 바뀌어요)"
-                : "방을 천천히 한 바퀴 걸으며 찍어 주세요.\n창문·문·구석이 모두 보이게, 나머지는 화면 안내를 따르면 돼요."
+                ? "가구는 하나씩 전체가 한 화면에 들어오게도 찍어 주세요 (위 목록이 ✓ 로 바뀌어요)"
+                : "창문 · 문 · 구석이 모두 보이게 찍어 주세요"
         case .furniture:
-            return "가구 전체가 화면에 들어오게 1~2 m 떨어져서\n가구 주위를 천천히 한 바퀴 도세요."
+            return nil
         }
     }
 
@@ -214,10 +227,16 @@ struct CaptureFlowView: View {
             content = AnyView(VStack(spacing: 12) {
                 ProgressView()
                 Text(msg).multilineTextAlignment(.center)
-                Text("3D 생성에는 몇 분 이상 걸릴 수 있습니다.\n닫아도 서버에서 계속 처리됩니다.")
+                Text(model.jobQueued
+                     ? "AI 서버 대기열에서 차례를 기다리는 중이에요. 닫아도 서버에서 계속 기다리고,\n오래 걸리면 작업을 취소하고 나중에 다시 올릴 수 있어요."
+                     : "3D 생성에는 몇 분 이상 걸릴 수 있습니다.\n닫아도 서버에서 계속 처리됩니다.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 jobIdLine
                 Button("닫기") { close() }.buttonStyle(.bordered)
+                if model.jobQueued {
+                    Button("대기 중인 작업 취소", role: .destructive) { confirmCancelJob = true }
+                        .font(.footnote)
+                }
             })
         case .done:
             content = AnyView(VStack(spacing: 12) {
@@ -474,13 +493,15 @@ struct PreScanChecklist: View {
     static func items(for kind: CaptureKind) -> [Item] {
         switch kind {
         case .room:
-            return [Item(icon: "figure.walk", text: "방 전체를 천천히 한 바퀴 · 욕실 · 주방 같은 좁은 곳도 한 번씩 들어가기"),
-                    Item(icon: "person.fill.xmark", text: "다른 사람은 화면 밖으로"),
+            // AI 팀 11.30: 쪼그려 찍은 사진 · 책상 밑 사진이 밝기 어긋남과 바닥의 주황 반사를 만들고, 빨리 걸으면 저장하려던 사진의 43 % 가 흔들려 버려졌다
+            return [Item(icon: "figure.walk", text: "선 자세로 천천히 걸으며 방 전체를 한 바퀴 · 욕실 · 주방 같은 좁은 곳도 한 번씩"),
+                    Item(icon: "figure.stand", text: "쪼그려 앉거나 책상 밑은 찍지 않아도 돼요 · 다른 사람은 화면 밖으로"),
                     Item(icon: "lightbulb.fill", text: "(가능하면) 불 켜기")]
         case .furniture:
-            return [Item(icon: "figure.walk", text: "가구 주위를 천천히 한 바퀴"),
-                    Item(icon: "person.fill.xmark", text: "사람 · 물건이 가구 앞을 가리지 않게"),
-                    Item(icon: "lightbulb.fill", text: "(가능하면) 불 켜기")]
+            // AI 팀 11.30: 위에서 내려다보기만 하면 모양이 틀어진다 → 옆(좌석 높이)에서 한 바퀴가 먼저. 가구 위 물건 · 촬영 중 가구 이동은 실패 원인
+            return [Item(icon: "figure.walk", text: "1~2 m 떨어져 옆에서(의자는 좌석 높이쯤) 천천히 한 바퀴 → 그다음 위에서 내려다보기"),
+                    Item(icon: "shippingbox", text: "가구 위 물건은 치우고, 찍는 동안 가구는 옮기지 않기 (사람이 돌기)"),
+                    Item(icon: "lightbulb.fill", text: "다른 가구가 가리지 않는 넓은 곳에서 · (가능하면) 불 켜기")]
         }
     }
 
@@ -496,6 +517,20 @@ struct PreScanChecklist: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
     }
+}
+
+/// 가구 촬영 → 3D 의 알려진 한계 (AI 팀 11.21). 가구 등록 화면에 보여 준다 (촬영 화면에도 한 줄 있었는데 같은 말이라 뺐다)
+enum FurnitureCaptureLimits {
+    struct Item: Identifiable {
+        let icon: String
+        let text: String
+        var id: String { text }
+    }
+    static let items = [
+        Item(icon: "xmark.circle", text: "유리 상판 탁자는 3D 로 만들지 못해요"),
+        Item(icon: "chair", text: "다리가 별 모양인 사무용 의자는 폭이 실제보다 좁게 나올 수 있어요"),
+        Item(icon: "cabinet", text: "벽에 붙은 가구는 뒤쪽을 못 찍어 깊이가 정확하지 않을 수 있어요"),
+    ]
 }
 
 /// 덜 찍힌 곳 미니맵 (방 촬영 · RoomPlan): 벽을 초록(사진 3장 이상) · 노랑 · 주황(덜 찍힘)으로, 파란 점 = 내 위치(위쪽이 바라보는 방향),
@@ -590,5 +625,156 @@ private struct CoverageGapBanner: View {
         .frame(maxWidth: .infinity)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - 저장된 촬영본 올리기 (개발용)
+
+/// 기기에 남은 촬영본(오프라인 촬영 · 업로드 실패)을 매물에 올린다. 같은 방을 다시 찍지 않고 예전 촬영본으로
+/// 실서버 처리(업로드 → AI → 3D 공간)를 시험할 때 쓴다 (11.19, 촬영본 ca022c68). 올린 뒤에도 기기의 촬영본은 지우지 않는다
+@MainActor
+final class SavedCaptureUploader: ObservableObject {
+    enum Phase: Equatable { case idle, zipping, uploading(Double), processing(String), done, failed(String) }
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var jobId: String?
+    private var work: Task<Void, Never>?
+
+    var isBusy: Bool {
+        switch phase {
+        case .zipping, .uploading: return true
+        default: return false
+        }
+    }
+
+    func upload(_ capture: SavedCapture, to listingId: String) {
+        work?.cancel()
+        jobId = nil
+        work = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var zip = capture.zipURL
+                if !FileManager.default.fileExists(atPath: zip.path) {
+                    self.phase = .zipping
+                    zip = try await CapturePackager.zip(capture.captureDir)
+                }
+                self.phase = .uploading(0)
+                let acc = try await ListingAPI.uploadCapture(listingId, zip: zip) { [weak self] p in
+                    Task { @MainActor in self?.phase = .uploading(p) }
+                }
+                self.jobId = acc.jobId
+                self.phase = .processing("업로드 완료 · AI 처리 대기 중")
+                let job = try await JobAPI.wait(acc.jobId) { [weak self] j in
+                    self?.phase = .processing("AI 처리 중" + (j.percent.map { " \($0)%" } ?? ""))
+                }
+                self.phase = job.isDone ? .done : .failed(job.failureMessage ?? "AI 처리에 실패했습니다")
+            } catch {
+                if error.isCancellation { return }
+                self.phase = .failed(error.userMessage)
+            }
+        }
+    }
+
+    func cancel() { work?.cancel() }
+
+    func reset() {
+        work?.cancel()
+        phase = .idle
+        jobId = nil
+    }
+}
+
+struct SavedCaptureUploadView: View {
+    let listingId: String
+    @StateObject private var uploader = SavedCaptureUploader()
+    @State private var captures: [SavedCapture] = []
+    @State private var confirm: SavedCapture?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if uploader.phase == .idle {
+                    Section {
+                        if captures.isEmpty {
+                            Text("이 기기에 남은 촬영본이 없습니다. 오프라인 촬영본과 업로드에 실패한 촬영본만 남습니다.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        ForEach(captures) { c in
+                            Button { confirm = c } label: { row(c) }
+                                .disabled(c.isFurniture)
+                        }
+                    } footer: {
+                        Text("고른 촬영본으로 이 매물의 3D 공간을 서버에서 다시 만듭니다. 공간이 바뀌면 입주 예상 · 가구 구분은 새로 해야 합니다. 기기의 촬영본은 지우지 않습니다.")
+                    }
+                } else {
+                    Section { status }
+                }
+            }
+            .navigationTitle("저장된 촬영본 올리기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } } }
+            .confirmationDialog("이 촬영본을 올릴까요?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+                                titleVisibility: .visible, presenting: confirm) { c in
+                Button("\(String(c.id.prefix(8))) 올리기") { uploader.upload(c, to: listingId) }
+                Button("취소", role: .cancel) {}
+            } message: { _ in
+                Text("이 매물의 3D 공간이 이 촬영본으로 바뀝니다.")
+            }
+        }
+        .interactiveDismissDisabled(uploader.isBusy)
+        .onAppear { captures = SavedCapture.list() }
+    }
+
+    private func row(_ c: SavedCapture) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(String(c.id.prefix(8))).font(.subheadline.monospaced().weight(.semibold))
+                Text(c.isFurniture ? "가구" : "방")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.15), in: Capsule())
+                Spacer(minLength: 0)
+                if let d = c.createdAt {
+                    Text(d.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text([c.frameCount.map { "\($0)장" }, c.zipMB.map { String(format: "%.0f MB", $0) } ?? "zip 은 올릴 때 만듦",
+                  c.isFurniture ? "가구 촬영본은 매물에 올릴 수 없음" : nil].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var status: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch uploader.phase {
+            case .idle:
+                EmptyView()
+            case .zipping:
+                HStack { ProgressView(); Text("zip 만드는 중") }
+            case .uploading(let p):
+                ProgressView(value: p) { Text("업로드 중 \(Int(p * 100))%") }
+            case .processing(let msg):
+                HStack { ProgressView(); Text(msg) }
+                Text("3D 생성에는 몇 분 이상 걸릴 수 있습니다. 닫아도 서버에서 계속 처리됩니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .done:
+                Label("3D 공간이 준비되었습니다", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .failed(let msg):
+                Label(msg, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Button("다시 고르기") { uploader.reset() }
+            }
+            if let id = uploader.jobId {
+                HStack(spacing: 8) {
+                    Text("작업 번호 \(id)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    Button {
+                        UIPasteboard.general.string = id
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .accessibilityLabel("작업 번호 복사")
+                }
+            }
+        }
     }
 }

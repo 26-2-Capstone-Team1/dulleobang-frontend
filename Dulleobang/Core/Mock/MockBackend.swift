@@ -219,6 +219,14 @@ actor MockBackend {
         if let c = match(r, "DELETE", "room-states/:id") { return deleteRoomState(c[0], uid) }
 
         if match(r, "POST", "furniture") != nil { return createFurniture(r.body, uid) }
+        if match(r, "POST", "furniture/sam3d-jobs") != nil { return startSam3D(r.body, uid) }
+        if let c = match(r, "GET", "furniture/sam3d-jobs/:id") { return jobStatus(c[0]) }
+        if match(r, "POST", "furniture/sam3d-imports") != nil { return importSam3D(r.body, uid) }
+        if match(r, "POST", "furniture/object-imports") != nil { return importObjects(r.body, uid) }
+        if match(r, "POST", "furniture/from-catalog") != nil { return furnitureFromCatalog(r.body, uid) }
+        if match(r, "GET", "catalog/furniture") != nil { return catalogList(q) }
+        if let c = match(r, "GET", "catalog/furniture/:id") { return catalogItem(c[0]) }
+        if let c = match(r, "DELETE", "furniture/:id") { return deleteFurniture(c[0], uid) }
         if let c = match(r, "GET", "furniture/:id") {
             guard let f = db.furniture.first(where: { $0.furniture.furnitureId == c[0] }) else {
                 return fail(404, "가구를 찾을 수 없습니다")
@@ -233,6 +241,7 @@ actor MockBackend {
         if let c = match(r, "POST", "chat/:id") { return sendMessage(c[0], r.body, uid) }
 
         if let c = match(r, "GET", "ai-jobs/:id") { return jobStatus(c[0]) }
+        if let c = match(r, "POST", "v1/ai-jobs/:id/cancel") { return cancelJob(c[0]) }
 
         return fail(404, "데모 서버에 없는 API 입니다: \(r.method) /\(r.path)")
     }
@@ -328,18 +337,30 @@ actor MockBackend {
             if let rsId = job.roomStateId, db.roomStates[rsId] != nil {
                 db.roomStates[rsId]?.status = "READY"
             }
+        case "SAM3D":
+            // 사진으로 만든 가구: 데모에서는 입력한 치수의 상자 모형 (저장하기 전까지는 내 가구에 안 보인다)
+            if let fi = db.furniture.firstIndex(where: { $0.furniture.furnitureId == job.targetId }) {
+                db.furniture[fi].furniture.status = "COMPLETED"
+                db.furniture[fi].furniture.modelUri = Self.boxModel
+            }
         case "FURNITURE":
             if let fi = db.furniture.firstIndex(where: { $0.furniture.furnitureId == job.targetId }) {
                 var f = db.furniture[fi].furniture
                 f.status = "COMPLETED"
+                f.activeJobId = nil
                 f.modelUri = Self.boxModel
-                f.dimensions = Self.defaultDimensions(f.category)
+                f.dimensions = f.dimensions ?? Self.defaultDimensions(f.category)       // 줄자로 잰 크기가 있으면 그 크기
                 if f.thumbnailUri == nil { f.thumbnailUri = Self.defaultThumbnail(f.category) }
                 db.furniture[fi].furniture = f
             }
         default:
             break
         }
+    }
+
+    /// 시험용: 진행 중인 AI 작업을 모두 바로 끝낸다
+    func finishAllJobs() {
+        for i in db.jobs.indices where !db.jobs[i].finished && db.jobs[i].canceled != true { complete(i) }
     }
 
     private func newJob(kind: String, target: String, duration: Double,
@@ -353,6 +374,9 @@ actor MockBackend {
 
     private func jobStatus(_ id: String) -> Out {
         guard let i = db.jobs.firstIndex(where: { $0.jobId == id }) else { return fail(404, "작업을 찾을 수 없습니다") }
+        if db.jobs[i].canceled == true {
+            return ok(AIJob(jobId: id, status: "CANCELED", progress: nil, message: "취소됨", roomStateId: nil))
+        }
         let now = Date()
         if db.jobs[i].startedAt == nil {
             db.jobs[i].startedAt = now                 // 화면에서 처음 확인할 때부터 진행한다
@@ -923,11 +947,233 @@ actor MockBackend {
     private func createFurniture(_ body: Data?, _ uid: String) -> Out {
         guard let req = decodeBody(CreateFurnitureRequest.self, body) else { return fail(400, "가구 정보를 읽지 못했습니다") }
         let id = nextId()
-        let f = Furniture(furnitureId: id, name: req.name, category: req.category, status: "PENDING", modelUri: nil,
-                          dimensions: nil, boundingBox: nil, collisionMeshUri: nil, thumbnailUri: nil)
+        // 명세의 가구 상태: DRAFT(촬영 전) · PROCESSING · READY · FAILED. 줄자로 잰 크기(measuredDimensions)는 3D 결과 크기로 쓴다 (AI 팀 11.30)
+        let f = Furniture(furnitureId: id, name: req.name, category: req.category, status: "DRAFT", modelUri: nil,
+                          dimensions: req.measuredDimensions, boundingBox: nil, collisionMeshUri: nil, thumbnailUri: nil)
         db.furniture.append(MockFurniture(furniture: f, ownerId: uid))
         dirty = true
         return ok(["furnitureId": id], status: 201)
+    }
+
+    /// 사진으로 가구 만들기 흉내 (POST /furniture/sam3d-jobs): 사진 · 치수를 받아 10초짜리 작업을 만든다.
+    /// 가구는 저장(sam3d-imports)한 뒤에야 내 가구에 보인다 (그 전에는 주인을 "sam3d:사용자" 로 숨겨 둔다)
+    private func startSam3D(_ body: Data?, _ uid: String) -> Out {
+        guard let req = decodeBody(Sam3DJobRequest.self, body) else { return fail(400, "요청을 읽지 못했습니다") }
+        let prefix = "data:image/png;base64,"
+        guard req.image.hasPrefix(prefix), let png = Data(base64Encoded: String(req.image.dropFirst(prefix.count))),
+              png.starts(with: [0x89, 0x50, 0x4E, 0x47]) else {
+            return fail(400, "image 는 data:image/png;base64,… 형식의 PNG 여야 합니다")
+        }
+        let d = req.dimensions
+        guard d.width > 0, d.height > 0, d.depth > 0 else { return fail(400, "가구 크기(가로 · 높이 · 깊이)를 읽지 못했습니다") }
+        let id = nextId()
+        let f = Furniture(furnitureId: id, name: req.name, category: nil, status: "RUNNING", modelUri: nil,
+                          dimensions: d, boundingBox: nil, collisionMeshUri: nil,
+                          thumbnailUri: saveFile(png, as: "furniture/\(id)/photo.png"))
+        db.furniture.append(MockFurniture(furniture: f, ownerId: "sam3d:\(uid)"))
+        let job = newJob(kind: "SAM3D", target: id, duration: 10)
+        return ok(["studioJobId": job.jobId, "status": "QUEUED"], status: 202)
+    }
+
+    /// POST /furniture/sam3d-imports: 완성된 작업의 가구를 내 가구로 저장한다 (같은 작업을 다시 보내면 그대로 돌려준다)
+    private func importSam3D(_ body: Data?, _ uid: String) -> Out {
+        guard let req = decodeBody(Sam3DImportRequest.self, body) else { return fail(400, "요청을 읽지 못했습니다") }
+        guard let job = db.jobs.first(where: { $0.jobId == req.studioJobId && $0.kind == "SAM3D" }),
+              let fi = db.furniture.firstIndex(where: { $0.furniture.furnitureId == job.targetId }) else {
+            return fail(404, "작업 번호를 찾을 수 없습니다")
+        }
+        guard job.finished else { return fail(409, "아직 3D 를 만드는 중입니다") }
+        if db.furniture[fi].ownerId == uid { return ok(db.furniture[fi].furniture) }
+        db.furniture[fi].ownerId = uid
+        db.furniture[fi].furniture.name = req.name
+        db.furniture[fi].furniture.category = req.category.lowercased()
+        dirty = true
+        return ok(db.furniture[fi].furniture, status: 201)
+    }
+
+    /// POST /furniture/object-imports: 내가 올린 매물의 가구를 내 가구로 (가구 GLB 가 있으면 그것, 없으면 치수 상자).
+    /// 같은 매물 · 같은 가구는 한 번만 만든다 (furnitureId 를 매물 · 가구 · 사용자로 정해 둔다)
+    private func importObjects(_ body: Data?, _ uid: String) -> Out {
+        guard let req = decodeBody(ObjectImportRequest.self, body) else { return fail(400, "요청을 읽지 못했습니다") }
+        guard let li = listingIndex(req.listingId), let space = db.spaces[req.listingId] else {
+            return fail(404, "매물 또는 3D 공간을 찾을 수 없습니다")
+        }
+        guard ownerId(db.listings[li], uid) == uid else { return fail(403, "내가 올린 매물의 가구만 내 가구로 가져올 수 있습니다") }
+        var made: [Furniture] = []
+        for item in req.objects {
+            guard let o = space.objects.first(where: { $0.objectId == item.objectId }) else {
+                return fail(422, "이 공간에 없는 가구입니다: \(item.objectId)")
+            }
+            let id = "S\(req.listingId)-\(o.objectId)-\(uid)"
+            if let existing = db.furniture.first(where: { $0.furniture.furnitureId == id }) {
+                made.append(existing.furniture)
+                continue
+            }
+            let f = Furniture(furnitureId: id, name: item.name, category: item.category, status: "COMPLETED",
+                              modelUri: o.modelUri ?? Self.boxModel, dimensions: o.dimensions, boundingBox: nil,
+                              collisionMeshUri: nil, thumbnailUri: Self.defaultThumbnail(item.category))
+            db.furniture.append(MockFurniture(furniture: f, ownerId: uid))
+            made.append(f)
+            dirty = true
+        }
+        return ok(["furniture": made], status: 201)
+    }
+
+    // MARK: - 이케아 카탈로그 흉내 (11.20)
+
+    /// 데모 카탈로그 한 개. 서버 CatalogItem 모양으로 내보낸다 (종류는 서버처럼 대문자 열거).
+    /// 이름 · 품번은 데모용으로 지은 것이고, 3D 는 치수대로 그린 모형(box)이다
+    struct DemoCatalogEntry {
+        let catalogId: String
+        let article: String
+        let name: String
+        let category: String
+        let dimensions: Dimensions             // 미터 (가로 · 높이 · 깊이)
+        let thumbnail: String?
+    }
+
+    static let demoCatalog: [DemoCatalogEntry] = [
+        DemoCatalogEntry(catalogId: "demo-chair-01", article: "DEMO-001", name: "원목 의자", category: "CHAIR",
+                         dimensions: Dimensions(width: 0.45, height: 0.80, depth: 0.52), thumbnail: nil),
+        DemoCatalogEntry(catalogId: "demo-chair-02", article: "DEMO-002", name: "회전 사무용 의자", category: "CHAIR",
+                         dimensions: Dimensions(width: 0.62, height: 1.05, depth: 0.62), thumbnail: nil),
+        DemoCatalogEntry(catalogId: "demo-sofa-01", article: "DEMO-011", name: "2인용 패브릭 소파", category: "SOFA",
+                         dimensions: Dimensions(width: 1.60, height: 0.82, depth: 0.88), thumbnail: "bundle://Mock/F_sofa.jpg"),
+        DemoCatalogEntry(catalogId: "demo-sofa-02", article: "DEMO-012", name: "1인용 암체어", category: "SOFA",
+                         dimensions: Dimensions(width: 0.70, height: 0.95, depth: 0.82), thumbnail: nil),
+        DemoCatalogEntry(catalogId: "demo-bed-01", article: "DEMO-021", name: "슈퍼싱글 침대 프레임", category: "BED",
+                         dimensions: Dimensions(width: 1.15, height: 0.90, depth: 2.08), thumbnail: "bundle://Mock/F_bed.jpg"),
+        DemoCatalogEntry(catalogId: "demo-desk-01", article: "DEMO-031", name: "책상 120", category: "DESK",
+                         dimensions: Dimensions(width: 1.20, height: 0.75, depth: 0.60), thumbnail: "bundle://Mock/F_desk.jpg"),
+        DemoCatalogEntry(catalogId: "demo-table-01", article: "DEMO-032", name: "원형 식탁", category: "TABLE",
+                         dimensions: Dimensions(width: 0.90, height: 0.74, depth: 0.90), thumbnail: nil),
+        DemoCatalogEntry(catalogId: "demo-wardrobe-01", article: "DEMO-041", name: "2문 옷장", category: "WARDROBE",
+                         dimensions: Dimensions(width: 1.00, height: 2.01, depth: 0.58), thumbnail: "bundle://Mock/F_closet.jpg"),
+        DemoCatalogEntry(catalogId: "demo-shelf-01", article: "DEMO-051", name: "4칸 선반장", category: "SHELF",
+                         dimensions: Dimensions(width: 0.77, height: 1.47, depth: 0.39), thumbnail: nil),
+        DemoCatalogEntry(catalogId: "demo-shelf-02", article: "DEMO-052", name: "3단 서랍장", category: "SHELF",
+                         dimensions: Dimensions(width: 0.80, height: 0.78, depth: 0.48), thumbnail: nil),
+    ]
+
+    private struct CatalogAssetOut: Encodable {
+        var fileId: String
+        var contentType: String
+        var format: String
+        var url: String
+    }
+
+    private struct CatalogModelOut: Encodable {
+        var modelAsset: CatalogAssetOut
+        var dimensions: Dimensions
+        var boundingBox: BoundingBox
+        var modelVersion = 1
+    }
+
+    private struct CatalogItemOut: Encodable {
+        var catalogId: String
+        var brand = "데모"
+        var article: String
+        var name: String
+        var category: String
+        var dimensions: Dimensions
+        var thumbnail: CatalogAssetOut?
+        var sourceUrl: String?
+        var model: CatalogModelOut?
+    }
+
+    /// 데모 카탈로그의 상품 주소 (웹에서 가져오기 시험용 예시 링크 — 실제 쇼핑몰 주소가 아님)
+    static func demoProductURL(_ catalogId: String) -> String { "https://example.com/demo/" + catalogId }
+    static let demoProductURL = demoProductURL("demo-chair-01")
+
+    private struct CatalogPageOut: Encodable {
+        struct PageInfo: Encodable {
+            var nextCursor: String?
+            var hasNext: Bool
+        }
+        var items: [CatalogItemOut]
+        var page: PageInfo
+    }
+
+    private static func catalogOut(_ e: DemoCatalogEntry, withModel: Bool) -> CatalogItemOut {
+        let d = e.dimensions
+        let photo = e.thumbnail.map { CatalogAssetOut(fileId: e.catalogId + "-photo", contentType: "image/jpeg", format: "JPEG", url: $0) }
+        var model: CatalogModelOut? = nil
+        if withModel {
+            model = CatalogModelOut(
+                modelAsset: CatalogAssetOut(fileId: e.catalogId + "-model", contentType: "model/gltf-binary", format: "GLB", url: boxModel),
+                dimensions: d,
+                boundingBox: BoundingBox(min: Vec3(x: -d.width / 2, y: 0, z: -d.depth / 2), max: Vec3(x: d.width / 2, y: d.height, z: d.depth / 2)))
+        }
+        return CatalogItemOut(catalogId: e.catalogId, article: e.article, name: e.name, category: e.category,
+                              dimensions: d, thumbnail: photo, sourceUrl: demoProductURL(e.catalogId), model: model)
+    }
+
+    /// 서버처럼 대상이 없으면 404 + RESOURCE_NOT_FOUND (앱이 "API 가 아직 없음" 과 구분한다)
+    private func notFound(_ message: String) -> Out {
+        Out(status: 404, data: (try? encoder.encode(["code": "RESOURCE_NOT_FOUND", "message": message])) ?? Data())
+    }
+
+    /// GET /catalog/furniture?category=&q=&cursor=&limit= — 종류는 대소문자 · 앱 값 상관없이(CHAIR = chair), 검색은 이름 · 품번.
+    /// 커서는 다음 쪽의 시작 번호, 한 쪽은 기본 20 · 최대 50 (명세 목록 형식)
+    private func catalogList(_ q: [String: String]) -> Out {
+        var list = Self.demoCatalog
+        if let c = q["category"], !c.isEmpty { list = list.filter { Furniture.kind($0.category) == Furniture.kind(c) } }
+        if let text = q["q"]?.trimmed.lowercased(), !text.isEmpty {
+            list = list.filter { $0.name.lowercased().contains(text) || $0.article.lowercased().contains(text) }
+        }
+        let limit = min(max(Int(q["limit"] ?? "") ?? 20, 1), 50)
+        let start = min(max(Int(q["cursor"] ?? "") ?? 0, 0), list.count)
+        let end = min(start + limit, list.count)
+        let items = list[start..<end].map { Self.catalogOut($0, withModel: false) }
+        let more = end < list.count
+        return ok(CatalogPageOut(items: items, page: .init(nextCursor: more ? String(end) : nil, hasNext: more)))
+    }
+
+    /// GET /catalog/furniture/{catalogId}: 항목 하나 + 모델
+    private func catalogItem(_ id: String) -> Out {
+        guard let e = Self.demoCatalog.first(where: { $0.catalogId == id }) else { return notFound("카탈로그에 없는 가구입니다") }
+        return ok(Self.catalogOut(e, withModel: true))
+    }
+
+    /// POST /furniture/from-catalog {catalogId, name?}: 카탈로그 가구를 내 가구로. 바로 READY 이고, 같은 가구를 여러 개 넣을 수 있다
+    /// (같은 Idempotency-Key 로 다시 보내면 handleOnce 가 처음 응답을 돌려준다)
+    private func furnitureFromCatalog(_ body: Data?, _ uid: String) -> Out {
+        guard let req = decodeBody(FromCatalogRequest.self, body) else { return fail(400, "요청을 읽지 못했습니다") }
+        guard let e = Self.demoCatalog.first(where: { $0.catalogId == req.catalogId }) else {
+            return notFound("카탈로그에 없는 가구입니다")
+        }
+        let custom = req.name?.trimmed ?? ""
+        let id = nextId()
+        let f = Furniture(furnitureId: id, name: custom.isEmpty ? e.name : custom, category: e.category, status: "READY",
+                          modelUri: Self.boxModel, dimensions: e.dimensions, boundingBox: nil, collisionMeshUri: nil,
+                          thumbnailUri: e.thumbnail)
+        db.furniture.append(MockFurniture(furniture: f, ownerId: uid))
+        dirty = true
+        return ok(f, status: 201)
+    }
+
+    /// POST /api/v1/ai-jobs/{id}/cancel: 끝나지 않은 작업 취소 (가구 촬영 처리였으면 그 가구는 '취소됨'으로 다시 찍을 수 있다)
+    private func cancelJob(_ id: String) -> Out {
+        guard let i = db.jobs.firstIndex(where: { $0.jobId == id }) else { return notFound("작업을 찾을 수 없습니다") }
+        guard !db.jobs[i].finished else { return fail(409, "이미 끝난 작업입니다") }
+        db.jobs[i].canceled = true
+        if db.jobs[i].kind == "FURNITURE",
+           let fi = db.furniture.firstIndex(where: { $0.furniture.furnitureId == db.jobs[i].targetId }) {
+            db.furniture[fi].furniture.status = "CANCELED"
+            db.furniture[fi].furniture.activeJobId = nil
+        }
+        dirty = true
+        return okEmpty()
+    }
+
+    /// DELETE /furniture/{id}: 내 가구 지우기 (데모 기본 가구도 이 기기에서는 지울 수 있다)
+    private func deleteFurniture(_ id: String, _ uid: String) -> Out {
+        guard let fi = db.furniture.firstIndex(where: { $0.furniture.furnitureId == id && ($0.ownerId == uid || $0.ownerId == nil) }) else {
+            return fail(404, "가구를 찾을 수 없습니다")
+        }
+        db.furniture.remove(at: fi)
+        dirty = true
+        return Out(status: 204, data: Data())
     }
 
     private func uploadFurnitureCapture(_ id: String, _ zip: URL?) -> Out {
@@ -939,6 +1185,7 @@ actor MockBackend {
         }
         db.furniture[fi].furniture.status = "RUNNING"
         let job = newJob(kind: "FURNITURE", target: id, duration: 12)
+        db.furniture[fi].furniture.activeJobId = job.jobId
         return ok(Accepted(jobId: job.jobId, status: "QUEUED"), status: 202)
     }
 

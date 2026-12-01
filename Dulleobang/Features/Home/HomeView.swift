@@ -287,7 +287,7 @@ struct FilterSheet: View {
                         FlowStack {
                             ForEach(Self.depositSteps.indices, id: \.self) { i in
                                 let v = Self.depositSteps[i]
-                                Chip(label: v.map { "\(Fmt.won($0)) 이하" } ?? "전체", selected: draft.maxDeposit == v) {
+                                Chip(label: v.map { "\(Fmt.won($0))\($0 % 10000 == 0 ? "" : "만") 이하" } ?? "전체", selected: draft.maxDeposit == v) {
                                     draft.maxDeposit = v
                                 }
                             }

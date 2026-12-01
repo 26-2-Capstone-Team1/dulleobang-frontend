@@ -127,7 +127,8 @@ struct ChatRow: View {
 
 // MARK: - 채팅방
 
-/// 채팅방 (데모 "임차인의 매물 보기" 4번째 화면): 헤더(가격 · "지역 방종류 층 · 중개사무소") · 위에 고정한 매물 카드(3D 보기 · 매물 보기)
+/// 채팅방 (데모 "임차인의 매물 보기" 4번째 화면): 위에 고정한 매물 카드(가격 · 지역 · 3D 보기 · 매물 보기)
+/// 위쪽 제목(가격 · "지역 방종류 층 · 중개사무소")은 바로 아래 카드와 같은 말이라 11.22 에 없앴다 — 매물 카드가 없는 채팅에서만 상대 이름을 보여 준다
 /// · 날짜 구분선 · 보낸 시각이 붙은 말풍선 · 질문 칩 · 메시지 입력
 struct ChatRoomView: View {
     let chatId: String
@@ -185,9 +186,7 @@ struct ChatRoomView: View {
         .safeAreaInset(edge: .top, spacing: 0) { pinnedCard }
         .safeAreaInset(edge: .bottom) { inputBar }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) { header }
-        }
+        .navigationTitle(roomTitle)
         .toolbar(.hidden, for: .tabBar)
         .task {
             while !Task.isCancelled {
@@ -263,35 +262,10 @@ struct ChatRoomView: View {
     static let quickQuestions = ["실제 구조가 3D랑 같나요?", "관리비에 뭐가 포함돼요?", "방 보러 가도 될까요?",
                                  "입주 날짜 조정되나요?", "주차 되나요?"]
 
-    private var header: some View {
-        Button {
-            if let id = detail?.listing?.listingId { navigate(.listing(id)) }
-        } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
-                if !subtitle.isEmpty {
-                    Text(subtitle).font(.caption2).foregroundStyle(DB.sub).lineLimit(1)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var title: String {
-        if let l = detail?.listing { return ChatRow.priceText(l) }
+    /// 위쪽 제목: 매물 카드가 있으면 비워 두고, 매물 정보가 없는 채팅에서만 상대 이름
+    private var roomTitle: String {
+        guard loaded, detail?.listing == nil else { return "" }
         return detail?.counterpartName ?? "채팅"
-    }
-
-    /// "상도동 원룸 3층 · 상도 공인중개사"
-    private var subtitle: String {
-        guard let d = detail else { return "" }
-        var place: [String] = []
-        if let loc = d.listing?.location { place.append(Fmt.shortLocation(loc)) }
-        let type = Fmt.roomType(d.listing?.roomType)
-        if !type.isEmpty { place.append(type) }
-        if let f = d.listing?.floor { place.append(Fmt.floorLabel(f)) }
-        let who = d.officeName ?? d.counterpartName
-        return [place.joined(separator: " "), who ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var inputBar: some View {
@@ -327,16 +301,6 @@ struct ChatRoomView: View {
                     .padding(.horizontal, 12)
             }
             HStack(spacing: 8) {
-                Button {} label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 34, height: 34)
-                        .background(DB.field, in: Circle())
-                }
-                .disabled(true)
-                .foregroundStyle(DB.sub)
-                .accessibilityLabel("첨부 (준비 중)")
-
                 TextField(isReadOnly ? "보낼 수 없는 채팅입니다" : "메시지 보내기", text: $text, axis: .vertical)
                     .lineLimit(1...4)
                     .disabled(isReadOnly)

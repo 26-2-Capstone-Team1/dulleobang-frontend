@@ -252,11 +252,127 @@ enum RoomStateAPI {
 enum FurnitureAPI {
     static func mine() async throws -> [Furniture] { try await APIClient.shared.getList("users/me/furniture") }
     static func get(_ id: String) async throws -> Furniture { try await APIClient.shared.get("furniture/\(id)") }
-    static func create(name: String, category: String) async throws -> CreateFurnitureResponse {
-        try await APIClient.shared.post("furniture", CreateFurnitureRequest(name: name, category: category))
+    /// measured = 줄자로 잰 크기 (m, 선택) → measuredDimensions
+    static func create(name: String, category: String, measured: Dimensions? = nil) async throws -> CreateFurnitureResponse {
+        try await APIClient.shared.post("furniture", CreateFurnitureRequest(name: name, category: category, measuredDimensions: measured))
     }
     static func uploadCapture(_ id: String, zip: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Accepted {
         try await APIClient.shared.upload("furniture/\(id)/captures", file: zip, progress: progress)
+    }
+    /// 내가 촬영한 방의 가구를 내 가구로 가져온다 (가구 구분에서 개인 가구로 정하고 저장할 때, 11.20).
+    /// 서버는 그 가구의 GLB(objects[].modelUri, 없으면 치수 상자)와 치수를 내 가구로 복사하고, 같은 가구는 한 번만 만든다.
+    /// 백엔드 연결 전이라 경로 · 본문은 앱이 먼저 정한 것 (README)
+    static func importFromSpace(listingId: String, objects: [SceneObject], names: [String: String]) async throws {
+        let items = objects.map {
+            ObjectImportRequest.Item(objectId: $0.objectId, name: names[$0.objectId] ?? Fmt.objectLabel($0.category),
+                                     category: $0.furnitureCategory)
+        }
+        let _: Empty = try await APIClient.shared.post("furniture/object-imports",
+                                                       ObjectImportRequest(listingId: listingId, objects: items))
+    }
+
+    /// 내 가구 지우기 (DELETE /furniture/{id}). 서버가 버전(If-Match)을 요구하면 지금 버전을 먼저 받아 붙인다
+    static func delete(_ id: String) async throws {
+        await APIClient.shared.refreshETag("furniture/\(id)")
+        let _: Empty = try await APIClient.shared.delete("furniture/\(id)")
+    }
+
+    /// 이케아 카탈로그 가구를 내 가구로 (POST /furniture/from-catalog → 201 Furniture, 바로 READY · 촬영 · 작업 폴링 없음).
+    /// key = Idempotency-Key: 같은 누름이 네트워크 재시도로 다시 가도 서버가 한 번만 만든다.
+    /// 만들기는 됐는데 응답 모양만 다르면 nil (목록을 다시 받으면 보인다)
+    @discardableResult
+    static func fromCatalog(_ catalogId: String, name: String? = nil,
+                            key: String = UUID().uuidString.lowercased()) async throws -> Furniture? {
+        do {
+            let f: Furniture = try await APIClient.shared.post("furniture/from-catalog",
+                                                               FromCatalogRequest(catalogId: catalogId, name: name),
+                                                               idempotencyKey: key)
+            return f
+        } catch is DecodingError {
+            return nil
+        }
+    }
+}
+
+/// 이케아 카탈로그 (11.20): 서버가 미리 가져온 가구(GLB · 충돌 메시 · 사진 · 치수)에서 골라 내 가구로 넣는다
+enum CatalogAPI {
+    static let pageLimit = 50                   // 명세 목록 최대
+
+    /// 목록 한 쪽 (GET /catalog/furniture?category=&q=&cursor=&limit=)
+    static func list(category: String? = nil, q: String? = nil, cursor: String? = nil,
+                     limit: Int = pageLimit) async throws -> CatalogPage {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let category, !category.isEmpty { query.append(.init(name: "category", value: category)) }
+        if let q = q?.trimmed, !q.isEmpty { query.append(.init(name: "q", value: String(q.prefix(100)))) }
+        if let cursor { query.append(.init(name: "cursor", value: cursor)) }
+        return try await APIClient.shared.get("catalog/furniture", query: query)
+    }
+
+    /// 목록 전체 (커서를 따라 최대 maxPages 쪽). 종류 칩 · 검색은 화면이 받은 목록에서 거른다
+    /// → 서버 종류 값이 대문자 열거든 소문자든, 서버 검색이 무엇을 보든 같은 결과
+    static func all(maxPages: Int = 20) async throws -> [CatalogItem] {
+        var out: [CatalogItem] = []
+        var seen = Set<String>()
+        var cursor: String? = nil
+        for _ in 0..<maxPages {
+            let page = try await list(cursor: cursor)
+            for item in page.items where seen.insert(item.catalogId).inserted { out.append(item) }
+            guard let next = page.nextCursor, next != cursor, !page.items.isEmpty else { break }
+            cursor = next
+        }
+        return out
+    }
+
+    /// 항목 하나 + 3D 모델 (GET /catalog/furniture/{catalogId})
+    static func item(_ catalogId: String) async throws -> CatalogItem {
+        try await APIClient.shared.get("catalog/furniture/\(catalogId)")
+    }
+}
+
+/// 파일 주소 (명세: GET /assets/{fileId}/download → 15분짜리 주소). 응답의 AssetRef 에 url 이 없을 때만 쓴다
+enum AssetAPI {
+    static func downloadURL(fileId: String) async throws -> String {
+        let r: AssetDownload = try await APIClient.shared.get("assets/\(fileId)/download")
+        return r.url
+    }
+}
+
+/// 사진 한 장으로 가구 3D 만들기 (온라인 가구 · SAM 3D)
+///  - 생성 POST /furniture/sam3d-jobs {name, image(칠한 가구만 남긴 RGBA PNG data URL), dimensions} → 202 {studioJobId} (백엔드 11.21)
+///  - 저장 POST /furniture/sam3d-imports {studioJobId, name, category} (백엔드 11.20)
+///  - 상태 GET /furniture/sam3d-jobs/{studioJobId} 는 아직 정해지지 않아 앱이 먼저 정한 경로 (없으면 '저장해 보기')
+enum Sam3DAPI {
+    /// 3D 만들기 시작 (백엔드 11.21): POST /furniture/sam3d-jobs, JSON {name, image, dimensions} + Idempotency-Key → 202 {studioJobId}.
+    /// cutout = 칠한 가구만 남긴 RGBA PNG (BrushMask.cutoutPNG), dims = 미터. 종류는 저장(sam3d-imports) 때 보낸다
+    static func start(cutout: Data, dims: Dimensions, name: String,
+                      key: String = UUID().uuidString.lowercased()) async throws -> Sam3DJob {
+        try await APIClient.shared.post("furniture/sam3d-jobs",
+                                        Sam3DJobRequest(name: name, image: "data:image/png;base64," + cutout.base64EncodedString(),
+                                                        dimensions: dims),
+                                        idempotencyKey: key)
+    }
+
+    static func status(_ jobId: String) async throws -> Sam3DJob {
+        try await APIClient.shared.get("furniture/sam3d-jobs/\(jobId)")
+    }
+
+    /// 완성된 모델을 내 가구로 저장. 종류는 앱 값(소문자)으로 보내고, 서버가 400 으로 거절하면 대문자 열거(BED …)로 한 번 더 보낸다
+    static func save(studioJobId: String, name: String, category: String, key: String, upperKey: String) async throws {
+        do {
+            let _: Empty = try await APIClient.shared.post(
+                "furniture/sam3d-imports", Sam3DImportRequest(studioJobId: studioJobId, name: name, category: category),
+                idempotencyKey: key)
+        } catch let e as APIError where e.status == 400 && category != category.uppercased() {
+            let _: Empty = try await APIClient.shared.post(
+                "furniture/sam3d-imports", Sam3DImportRequest(studioJobId: studioJobId, name: name, category: category.uppercased()),
+                idempotencyKey: upperKey)
+        }
+    }
+
+    /// 생성 API 가 아직 서버에 없다 (404 · 405 · 501)
+    static func isNotConnected(_ error: Error) -> Bool {
+        guard let e = error as? APIError else { return false }
+        return [404, 405, 501].contains(e.status)
     }
 }
 
@@ -275,6 +391,12 @@ enum ChatAPI {
 
 enum JobAPI {
     static func get(_ jobId: String) async throws -> AIJob { try await APIClient.shared.get("ai-jobs/\(jobId)") }
+
+    /// 작업 취소: POST /api/v1/ai-jobs/{id}/cancel (백엔드 v1 경로, 11.20). 대기열에 머문 작업을 정리해
+    /// 같은 대상을 다시 올리거나(409 ACTIVE_JOB_EXISTS) 사용자당 동시 작업 3개 자리를 비운다
+    static func cancel(_ jobId: String) async throws {
+        let _: Empty = try await APIClient.shared.post("v1/ai-jobs/\(jobId)/cancel")
+    }
 
     /// COMPLETED / FAILED 까지 폴링. 백엔드가 push 를 붙이면 이 함수만 교체하면 된다.
     static func wait(_ jobId: String, every seconds: Double = 3,

@@ -10,7 +10,7 @@ struct DeveloperSettingsView: View {
     @AppStorage("useRoomPlan") private var useRoomPlan = true
     @AppStorage("lockFocus") private var lockFocus = true
     @AppStorage("autoTorch") private var autoTorch = true
-    @AppStorage("capShutter") private var capShutter = true
+    @AppStorage(WalkOptions.schemeKey) private var walkScheme = "A"
     @AppStorage(AppConfig.useMockDataKey) private var useMockData = AppConfig.useMockDataDefault
     @State private var offline: CaptureKind?
     @State private var cacheMB = AssetCache.sizeMB
@@ -82,7 +82,6 @@ struct DeveloperSettingsView: View {
                     .disabled(!RoomPlanController.isSupported)
                 Toggle("촬영 중 초점 고정 (끄면 계속 자동 초점)", isOn: $lockFocus)
                 Toggle("어두우면 손전등 자동으로 켜기", isOn: $autoTorch)
-                Toggle("셔터를 1/120초보다 길게 열지 않기 (흔들림 줄이기)", isOn: $capShutter)
                 Button { offline = .room } label: { Label("오프라인 방 촬영 → capture.zip", systemImage: "camera.viewfinder") }
                 Button { offline = .furniture } label: { Label("오프라인 가구 촬영 → capture.zip", systemImage: "sofa") }
             } header: {
@@ -91,6 +90,19 @@ struct DeveloperSettingsView: View {
                 Text(RoomPlanController.isSupported
                      ? "LiDAR 기기입니다. 깊이(depth)와 RoomPlan 구조가 함께 저장됩니다.\n오프라인 촬영은 서버 없이 zip 을 만들어 AirDrop 으로 AI 팀원에게 보낼 때 씁니다."
                      : "LiDAR 가 없는 기기입니다. 사진 + 카메라 포즈만 저장됩니다.")
+            }
+
+            Section {
+                Picker("1인칭 조작", selection: $walkScheme) {
+                    Text("기본: 드래그로 둘러보기 · 두 손가락으로 걷기").tag("A")
+                    Text("조이스틱: 왼쪽 엄지로 걷기 · 오른쪽으로 둘러보기").tag("B")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("3D 둘러보기 (1인칭 조작)")
+            } footer: {
+                Text("두 방식 모두 바닥을 탭하면 그 자리까지 걸어가고, 핀치로 화각을 바꾸고, 두 번 탭하면 평면으로 바뀝니다. 눈높이는 1인칭 화면 오른쪽 바로 바꿉니다.")
             }
 
             Section {

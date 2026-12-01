@@ -145,9 +145,11 @@ enum CaptureAlert: String, CaseIterable, Equatable {
     case trackingLost        // 위치 추적이 끊김
     case tooDark             // tooFast 와 같은 조건인데 셔터가 길다(어둡다) → "불을 켜거나" 를 덧붙인다
     case tooFast             // 너무 빨리 돌리거나 움직여서 흔들림
+    case manyBlurry          // 최근 10초 동안 저장하려던 사진의 35 % 넘게 흔들려 버려짐 (AI 팀 11.30: 팀플실 촬영에서 43 %). 순간 경고(tooFast)가 깜빡이고 지나가도 남는다
     case featureless         // 무늬 없는 면(흰 벽 · 화이트보드)만 화면에 가득
     case tooClose            // 벽 · 물체에 너무 가까움
     case standingStill       // 제자리에서 돌리기만 함 (방 촬영)
+    case lowPosture          // 쪼그려 앉은 낮은 자세로 오래 찍음 (방 촬영). 낮은 사진은 벽 · 천장 밝기를 어긋나게 하고, 광택 바닥에 벽 색이 비친 얼룩을 만든다 (AI 팀 셔터 상한 A/B, 11.19)
     case floorMissing        // 첫 바퀴를 돌았는데 바닥 사진(LiDAR 로 확인)이 걸어온 길 대부분에서 없음 (방 촬영)
 
     var title: String {
@@ -155,9 +157,11 @@ enum CaptureAlert: String, CaseIterable, Equatable {
         case .trackingLost: return "위치를 놓쳤어요"
         case .tooDark: return "어두워서 사진이 흔들려요"
         case .tooFast: return "너무 빨라요 · 사진이 흔들려요"
+        case .manyBlurry: return "흔들린 사진이 많아요"
         case .featureless: return "무늬 없는 면만 보여요"
         case .tooClose: return "너무 가까워요"
         case .standingStill: return "제자리에서만 찍고 있어요"
+        case .lowPosture: return "낮은 자세로 찍고 있어요"
         case .floorMissing: return "바닥이 거의 안 찍혔어요"
         }
     }
@@ -167,9 +171,11 @@ enum CaptureAlert: String, CaseIterable, Equatable {
         case .trackingLost: return "조금 뒤로 가서 방금 찍은 곳을 천천히 다시 비춰 주세요"
         case .tooDark: return "불을 켜거나 더 천천히 움직여 주세요"
         case .tooFast: return "천천히 움직여 주세요. 많이 흔들린 사진은 저장하지 않아요"
+        case .manyBlurry: return "걸음을 줄이고, 돌 때는 더 천천히 돌아 주세요. 흔들린 사진은 저장하지 않아요"
         case .featureless: return "가구 · 문 · 모서리가 함께 보이게 조금 물러나 비춰 주세요"
         case .tooClose: return "한 걸음 물러나 넓게 비춰 주세요"
         case .standingStill: return "방을 따라 한 바퀴 걸으면서 찍어야 3D가 선명하게 나와요"
+        case .lowPosture: return "쪼그려 앉거나 책상 밑은 찍지 않아도 돼요. 일어서서 찍어 주세요"
         case .floorMissing: return "폰을 아래로 30~45° 기울여 걸어온 길의 바닥이 화면 절반쯤 보이게 찍어 주세요"
         }
     }
@@ -179,9 +185,11 @@ enum CaptureAlert: String, CaseIterable, Equatable {
         case .trackingLost: return "location.slash.fill"
         case .tooDark: return "lightbulb.fill"
         case .tooFast: return "tortoise.fill"
+        case .manyBlurry: return "tortoise"
         case .featureless: return "square.dashed"
         case .tooClose: return "hand.raised.fill"
         case .standingStill: return "figure.walk"
+        case .lowPosture: return "figure.stand"
         case .floorMissing: return "arrow.down.to.line"
         }
     }
@@ -194,13 +202,20 @@ enum CaptureAlert: String, CaseIterable, Equatable {
         switch self {
         case .trackingLost: return 0.5
         case .tooDark, .tooFast: return 0.4
-        case .featureless, .tooClose, .standingStill: return 1.0
+        case .featureless, .tooClose, .standingStill, .manyBlurry: return 1.0
+        case .lowPosture: return 5.0                       // 낮게 스치는 것은 괜찮다. 11.30 AI 팀(쪼그려 · 책상 밑 사진이 밝기 어긋남 · 바닥 주황 반사의 원인) → 8 → 5초
         case .floorMissing: return 6.0                     // 안내 문구를 보고 폰을 기울일 시간을 준다
         }
     }
 
     /// 조건이 사라지고 이만큼(초) 지나야 내린다
-    var offDelay: Double { self == .standingStill || self == .floorMissing ? 2.0 : 1.0 }
+    var offDelay: Double {
+        switch self {
+        case .standingStill, .floorMissing, .lowPosture: return 2.0
+        case .manyBlurry: return 3.0                       // 천천히 걷기 시작해도 비율이 바로 내려가지 않으니 조금 더 보여 준다
+        default: return 1.0
+        }
+    }
 }
 
 /// 촬영 중 실시간 점검. CaptureRecorder 가 폴링(10 Hz)마다 update 를 부른다. ARKit 에 의존하지 않는 순수 로직이라 테스트 가능.
@@ -217,6 +232,8 @@ struct CaptureCoach {
         var warnBlurPx = 2.5             // 예상 흔들림(px, 컬러 1920 폭 기준)이 이 이상이면 '너무 빨라요' — 사진을 버리기(skipBlurPx) 직전에만 (1/120초면 초당 약 13°)
         var skipBlurPx = 3.0             // 이 이상 흔들린 프레임은 저장하지 않는다 (CaptureRecorder 가 사용. 가구 전체 사진 기준 maxBlurPx 와 같음). 2026-11-18 AI 팀 요청으로 6 → 3 (경고는 5 → 2.5)
         var darkExposureS = 1.0 / 75     // 흔들릴 때 셔터(평활)가 이보다 길면 '어두워서 흔들려요'. ARKit 은 60 fps 라 최대 1/60초. 셔터 상한(1/120초)이 걸려 있으면 여기까지 길어지지 않아 '너무 빨라요' 만 뜬다
+        var darkAlertISO = 400.0         // '어두워서' 라고 하려면 1/60초로 환산한 ISO(= ISO × 셔터 × 60)도 이 이상이어야 한다. 셔터 상한이 안 걸리면 밝은 방(ISO 100)에서도
+                                         // 셔터가 1/60초라 "어두워서 흔들려요 · 불을 켜세요" 가 떴다 (11.22 실제 촬영: 상한을 꺼 둔 채 찍어 폴링의 74 % 가 버려짐 → 끄는 설정을 없앰)
         var tooCloseM = 0.45             // 화면 가운데 깊이가 이보다 가까우면 '너무 가까워요'
         var featurelessScore = 6.0       // 밝기 변화 점수가 이보다 낮으면 '무늬 없는 면' (화이트보드 3.4 · 보통 장면 10 이상)
         var stillAfterS = 15.0           // 촬영 시작 후 이만큼 지났는데
@@ -227,6 +244,11 @@ struct CaptureCoach {
         var turnHeavyMinDeg = 90.0       // 최근 창(stillWindowS)에서 이만큼 넘게 돌았는데
         var turnHeavyCmPerDeg = 0.5      // 1° 돌 때 이만큼(cm)도 안 움직였으면 '옆으로 걸으면 더 선명해요' 팁 (경고 아님. 10월 8일 촬영본 평균 0.96 · AI 팀 new1 0.8)
         var recentWalkM = 0.5            // 최근 창에서 이만큼 움직였으면 지금 걷는 중으로 본다
+        var blurWindowS = 10.0           // 흔들려 버린 사진 비율을 이 시간(초) 동안 센다
+        var blurMinAttempts = 8          // 그동안 저장하려던 사진이 이보다 적으면 판단하지 않는다
+        var blurAlertShare = 0.35        // 이 비율 이상이 흔들려 버려지면 '흔들린 사진이 많아요' (AI 팀 11.30: 팀플실 촬영 43 %)
+        var lowAboveFloorM: Float = 0.95 // 카메라가 바닥에서 이보다 낮으면 낮은 자세 (서서 들면 보통 1.2~1.5 m)
+        var lowBelowStartM: Float = 0.35 // 바닥 높이를 아직 모를 때: 촬영을 시작한 높이보다 이만큼 낮으면 낮은 자세 (AI 팀 A/B 기준)
         var fallbackExposureS = 1.0 / 60 // 셔터 시간을 모를 때
         var fallbackDepthM = 2.0         // 깊이를 모를 때 (LiDAR 없는 기기)
         // 바닥 (LiDAR)
@@ -271,6 +293,7 @@ struct CaptureCoach {
         var depthM: Double? = nil            // 화면 가운데 깊이 중앙값 (미터, LiDAR 없으면 nil)
         var textureScore: Double? = nil      // 화면 밝기 변화 점수 (FrameProbe.textureScore)
         var directionsCovered: Double = 0    // 12방향 중 찍은 비율 (FrameSampler.coverage) → 첫 바퀴 완료 판단
+        var iso: Double? = nil               // ISO (ARFrame.exifData). 셔터가 긴 것이 정말 어두워서인지 볼 때 쓴다 (모르면 셔터만 본다)
     }
 
     /// 바닥 칸 (월드 x · z 를 floorCellM 로 나눈 정수 좌표)
@@ -288,10 +311,13 @@ struct CaptureCoach {
     private(set) var lastSampleTime: Double?
 
     private var startTime: Double?
+    private var startY: Float?               // 추적이 처음 정상일 때의 카메라 높이 (서서 시작한다고 본다)
     private var last: (time: Double, transform: simd_float4x4)?
     private var box: (minX: Float, maxX: Float, minZ: Float, maxZ: Float)?
     private var exposureEMA = 0.0            // 셔터 시간(초), 평활 → tooFast 를 tooDark 로 보여 줄지
+    private var isoEMA: Double?              // ISO, 평활 (모르면 nil)
     private var window: [(time: Double, xz: SIMD2<Float>, heading: Double)] = []   // 최근 stillWindowS 초 (추적 정상일 때만)
+    private var attempts: [(time: Double, blurry: Bool)] = []   // 최근 blurWindowS 초 동안 저장할 차례였던 폴링 (흔들려 버렸는지)
     private var onSince: [CaptureAlert: Double] = [:]
     private var offSince: [CaptureAlert: Double] = [:]
     private var active: Set<CaptureAlert> = []
@@ -324,8 +350,10 @@ struct CaptureCoach {
     @discardableResult
     mutating func update(_ s: Sample) -> CaptureAlert? {
         if startTime == nil { startTime = s.time }
+        if startY == nil, s.tracking == .normal { startY = s.transform.columns.3.y }
         lastSampleTime = s.time
         if let e = s.exposureS, e > 0 { exposureEMA = exposureEMA == 0 ? e : 0.8 * exposureEMA + 0.2 * e }
+        if let i = s.iso, i > 0 { isoEMA = isoEMA.map { 0.8 * $0 + 0.2 * i } ?? i }
         updateMotion(s)
         if s.tracking == .normal { updatePlace(s) }
         turnHeavy = checksWalking && s.tracking == .normal && isTurnHeavyNow()
@@ -334,12 +362,28 @@ struct CaptureCoach {
         let shown = active
         var top = CaptureAlert.allCases.first { shown.contains($0) }
         // 흔들림 경고는 하나의 조건으로 켜고 끄고, 보여 줄 때만 셔터 길이로 문구를 고른다 (깜빡임 방지)
-        if top == .tooFast, exposureEMA >= config.darkExposureS { top = .tooDark }
+        // 셔터가 길어도 ISO 가 낮으면 어두운 것이 아니라 셔터 상한이 꺼져 있을 뿐이다 → '너무 빨라요' 그대로
+        let dim = isoEMA.map { $0 * exposureEMA * 60 >= config.darkAlertISO } ?? true
+        if top == .tooFast, exposureEMA >= config.darkExposureS, dim { top = .tooDark }
         alert = top
         return alert
     }
 
     // MARK: 흔들림
+
+    /// CaptureRecorder 가 저장할 차례였던 폴링마다 알려 준다 (흔들려서 버렸으면 blurry). 다음 update 부터 비율을 본다
+    mutating func noteSaveAttempt(time: Double, blurry: Bool) {
+        attempts.append((time: time, blurry: blurry))
+        let keep = config.blurWindowS
+        attempts.removeAll { time - $0.time > keep }
+    }
+
+    /// 최근 blurWindowS 초 동안 저장하려던 사진 중 흔들려 버린 비율. 적게 모였으면 nil
+    func recentBlurryShare(at t: Double) -> Double? {
+        let recent = attempts.filter { t - $0.time <= config.blurWindowS }
+        guard recent.count >= config.blurMinAttempts else { return nil }
+        return Double(recent.filter { $0.blurry }.count) / Double(recent.count)
+    }
 
     private mutating func updateMotion(_ s: Sample) {
         // 추적이 불안정할 때의 포즈는 튈 수 있어 속도를 재지 않고, 다시 정상이 되면 새로 시작한다
@@ -436,6 +480,7 @@ struct CaptureCoach {
         if blurPx >= config.warnBlurPx || (s.tracking == .limited && s.reason == .excessiveMotion) {
             c.insert(.tooFast)                               // 어두우면 update() 에서 tooDark 로 보여 준다
         }
+        if let share = recentBlurryShare(at: s.time), share >= config.blurAlertShare { c.insert(.manyBlurry) }
         let pitch = Self.pitchDeg(s.transform)
         let lookingDown = pitch < config.lookingDownDeg
         let lookingUp = pitch > config.lookingUpDeg
@@ -446,12 +491,20 @@ struct CaptureCoach {
         }
         if let d = s.depthM, d < config.tooCloseM { c.insert(.tooClose) }
         if checksWalking, s.tracking == .normal, isStandingStill(at: s.time) { c.insert(.standingStill) }
+        if checksWalking, s.tracking == .normal, isLow(s.transform.columns.3.y) { c.insert(.lowPosture) }
         if checksWalking, s.tracking == .normal, !lookingDown, let floor = floorCoverage, floor < config.floorAlertBelow {
             let loopDone = s.directionsCovered >= 0.999 && spanM >= Double(config.loopSpanM)
             let late = startTime.map { s.time - $0 >= config.floorAfterS - Self.eps } ?? false
             if loopDone || late { c.insert(.floorMissing) }
         }
         return c
+    }
+
+    /// 낮은 자세인가: 바닥 높이를 알면 바닥에서 잰 카메라 높이로, 모르면 촬영을 시작한 높이와 비교한다
+    func isLow(_ cameraY: Float) -> Bool {
+        if let floor = floorY { return cameraY - floor < config.lowAboveFloorM }
+        if let start = startY { return cameraY < start - config.lowBelowStartM }
+        return false
     }
 
     // MARK: 바닥 (LiDAR)
@@ -732,6 +785,203 @@ struct CaptureCoach {
         let n = simd_length(q.imag)
         guard n > 1e-7 else { return .zero }
         return q.imag / n * (2 * atan2(n, q.real))
+    }
+}
+
+/// 가구 촬영 진행 (11.20). 카메라가 바라본 선들이 모이는 점으로 가구 가운데를 어림하고, 그 둘레를 몇 도나 이어서 돌았는지 ·
+/// 위에서 내려다본 사진이 몇 장인지 센다. 예전에는 카메라가 바라보는 방향 12개를 다 채워야(한 바퀴) 원이 찼는데,
+/// 벽에 붙은 가구는 한 바퀴를 돌 수 없어서 아무리 찍어도 12/12 가 안 됐다 → 반 바퀴(180°)를 이어서 돌기 + 위에서 내려다보기를 목표로 했다.
+/// 11.21 (AI 팀: 가구를 화면 가운데 두고 한 바퀴): 반 바퀴만 돌아도 원이 차서 혼자 서 있는 가구도 반 바퀴에서 멈췄다 → 목표를 다시 한 바퀴(360°,
+/// 15° 한 칸은 놓쳐도 됨)로. 벽에 붙은 가구는 반 바퀴(wallArcDeg)를 넘기면 '여기서 끝내도 돼요' 라고 안내한다 (원은 다 차지 않는다).
+/// 11.22 (실제 촬영본: "360도 돌아도 안 채워진다"): 둘레를 카메라 위치의 15° 칸 대신 **사진이 바라본 방향**으로 재고, 이웃한 사진이 45° 까지 벌어져도
+/// 이어진 것으로 본다 (viewAngles · measure). 아직 안 찍힌 쪽이 왼쪽인지 오른쪽인지도 알려 준다 (turn)
+/// 11.30 (AI 팀, 실제 의자 촬영본 e9216910): 위에서 내려다본 사진만으로는 만든 모양이 틀어진다(좌석이 8 cm 낮게 나오고 크기 검사가 통과/거절 경계).
+/// 그 촬영본은 사진 127장 중 114장이 내려다본 것이었는데 한 바퀴로 쳐 줬다 → 둘레(한 바퀴)는 **옆모습**(가구 가운데를 sideMaxElevationDeg 이하 높이에서 본 사진)만으로 센다.
+/// 폰을 높이 든 채로 돌면 '폰을 낮춰 옆모습을' 이라고 안내하고, 위에서 내려다보기는 한 바퀴를 마친 뒤에 따로 센다 (topShots)
+struct ObjectOrbitTracker {
+    struct Config {
+        var binDeg: Double = 15              // 사진 한 장이 덮는 폭 (그 방향 ±7.5°)
+        var maxGapDeg: Double = 45           // 이웃한 사진의 방향이 이만큼까지 벌어져도 이어진 것으로 본다 (흔들려서 몇 장이 빠져도 끊기지 않게)
+        var targetArcDeg: Double = 360       // 한 바퀴 (AI 팀 11.21)
+        var wallArcDeg: Double = 180         // 벽에 붙어 다 못 돌 때 이만큼 돌았으면 끝내도 된다고 안내 (벽 쪽 깊이는 AI 쪽에서도 확인되지 않음)
+        var enoughArcDeg: Double { targetArcDeg - binDeg }
+        var topElevationDeg: Double = 35     // 가구 가운데를 이보다 위에서 내려다본 사진
+        var topShotsWanted = 8
+        var nearM: Float = 0.5, farM: Float = 3.5   // 너무 가깝거나 멀면 안내
+        var warmupFrames = 8                 // 가운데를 어림하기 전에 모을 프레임
+        var minCenterDistM: Float = 0.3      // 가운데에서 이보다 가까운 사진은 둘레로 세지 않는다 (제자리에서 돌기만 하면 가운데 = 카메라 자리가 된다)
+        var maxAimMissM: Float = 0.75        // 바라보는 선이 가운데에서 이보다 멀리 지나가면 가구를 찍은 사진이 아니다
+        var sideMaxElevationDeg: Double = 30 // 옆모습: 가구 가운데를 이보다 낮은 높이 각도에서 본 사진만 둘레로 센다 (0° = 옆에서 수평, 90° = 바로 위).
+                                             // 의자 좌석 높이에서 1~2 m 떨어지면 0~15°, 서서 2 m 떨어지면 29°, 서서 1 m 면 48° (AI 팀 11.30)
+        var sparseGapDeg: Double = 25        // 한 바퀴를 채웠어도 이웃한 사진이 이보다 벌어진 곳이 있으면 '한 바퀴 더 돌면 좋다' 고 덧붙인다
+    }
+
+    /// 가구를 바라본 사진들이 가구 둘레를 얼마나 덮었는지
+    struct Coverage: Equatable {
+        /// from 방향에서 각도가 커지는 쪽으로 to 까지 사진이 없다 (to > from, to 는 180 을 넘을 수 있다)
+        struct Gap: Equatable { var from: Double; var to: Double }
+        var arcDeg = 0.0                     // 이어서 덮은 가장 긴 구간 (도, 0…360)
+        var gaps: [Gap] = []                 // 사진이 없는 구간 (maxGapDeg 보다 넓은 것만)
+        var largestGapDeg = 360.0            // 이웃한 사진 사이의 가장 넓은 간격 (도)
+    }
+
+    /// 아직 사진이 없는 쪽으로 가려면 (가구를 바라보고 섰을 때) 어느 쪽으로 돌아야 하는지. here = 지금 서 있는 쪽이 비어 있다
+    enum Turn: Equatable { case left, right, here }
+
+    var config = Config()
+    private var A = simd_double3x3()         // Σ (I − d dᵀ) + 작은 정규화
+    private var b = SIMD3<Double>()
+    private(set) var positions: [SIMD3<Float>] = []
+    private var forwards: [SIMD3<Float>] = []        // positions 와 같은 순서 (단위 벡터)
+    private(set) var center: SIMD3<Float>?
+
+    /// 저장한 프레임의 카메라 자세. 바라보는 선(위치 p, 방향 d)에 가장 가까운 점 = 가구 가운데
+    mutating func add(camera T: simd_float4x4) {
+        let p = T.columns.3.xyz, f = -T.columns.2.xyz
+        guard simd_length(f) > 1e-6 else { return }
+        let unit = simd_normalize(f)
+        let d = SIMD3<Double>(unit), pd = SIMD3<Double>(p)
+        let M = matrix_identity_double3x3 - simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
+        let lam = 0.02                                   // 거의 나란한 선만 있을 때 풀이가 튀지 않게 1.5 m 앞 점으로 살짝 당긴다
+        A += M + matrix_identity_double3x3 * lam
+        b += M * pd + (pd + d * 1.5) * lam
+        positions.append(p)
+        forwards.append(unit)
+        if positions.count >= config.warmupFrames, abs(A.determinant) > 1e-9 {
+            center = SIMD3<Float>(A.inverse * b)
+        }
+    }
+
+    /// 가구 가운데를 바라본 높이 각도 (도): 0 = 옆에서 수평으로, 90 = 바로 위에서 (음수 = 아래에서 올려다봄)
+    static func elevationDeg(_ p: SIMD3<Float>, _ c: SIMD3<Float>) -> Double {
+        let h = Double(p.y - c.y), r = Double(simd_length(SIMD2<Float>(p.x - c.x, p.z - c.z)))
+        return atan2(h, r) * 180 / .pi
+    }
+
+    /// 옆모습 사진마다(가구 가운데를 sideMaxElevationDeg 이하에서 바라봄), 가구에서 카메라 쪽을 본 수평 방향 (도, −180…180) = 바라보는 방향의 반대.
+    /// 11.22 까지는 카메라 위치를 가운데에서 잰 각도를 15° 칸에 넣었다. 좁은 방에서 가구 30~50 cm 위에 폰을 들고 돌면 (실제 촬영본 e9216910)
+    /// 어림한 가운데가 5 cm 만 움직여도 칸이 다시 나뉘어 진행 각도가 135° → 75° → 285° → 195° 로 오르내렸고, 흔들려서 빠진 사진 때문에
+    /// 15° 칸 하나만 비어도 끊겼다. 바라보는 방향은 가운데가 바뀌어도 그대로라 한번 찍은 방향은 계속 남는다
+    private func viewAngles() -> [Double] {
+        guard let c = center else { return [] }
+        var out: [Double] = []
+        out.reserveCapacity(positions.count)
+        for i in positions.indices {
+            let p = positions[i], f = forwards[i]
+            guard Self.elevationDeg(p, c) <= config.sideMaxElevationDeg else { continue }         // 위에서 내려다본 사진 (옆모습이 아님)
+            guard simd_length(SIMD2<Float>(f.x, f.z)) > 1e-3 else { continue }                    // 바로 아래 · 위를 봄 (수평 방향이 없음)
+            let v = c - p
+            guard simd_length(v) >= config.minCenterDistM else { continue }                       // 제자리에서 돌기
+            let along = simd_dot(v, f)
+            guard along > 0, simd_length(v - f * along) <= config.maxAimMissM else { continue }   // 가구 쪽을 보고 있지 않음
+            out.append(Double(atan2(-f.z, -f.x)) * 180 / .pi)
+        }
+        return out
+    }
+
+    /// 방향들(도)이 덮은 구간. 이웃 사이가 maxGap 이하면 이어진 것으로 보고, 이어진 구간의 양 끝에 pad/2 씩 더한다
+    static func measure(_ angles: [Double], maxGap: Double, pad: Double) -> Coverage {
+        let a = angles.sorted()
+        guard let first = a.first else { return Coverage() }
+        var gaps: [Coverage.Gap] = []
+        var largest = 0.0
+        for i in a.indices {
+            let next = i + 1 < a.count ? a[i + 1] : first + 360
+            largest = max(largest, next - a[i])
+            if next - a[i] > maxGap { gaps.append(.init(from: a[i], to: next)) }
+        }
+        guard !gaps.isEmpty else { return Coverage(arcDeg: 360, gaps: [], largestGapDeg: largest) }
+        var best = 0.0
+        for k in gaps.indices {                              // 한 빈 구간의 끝(to)부터 다음 빈 구간의 시작(from)까지가 이어진 구간
+            var run = gaps[(k + 1) % gaps.count].from - gaps[k].to
+            if k == gaps.count - 1 { run += 360 }
+            best = max(best, run)
+        }
+        return Coverage(arcDeg: min(360, best + pad), gaps: gaps, largestGapDeg: largest)
+    }
+
+    var coverage: Coverage { Self.measure(viewAngles(), maxGap: config.maxGapDeg, pad: config.binDeg) }
+
+    /// 옆모습으로 가구 둘레를 이어서 돈 각도 (도, 0…360). 가운데를 아직 모르면 0
+    var arcDeg: Double { coverage.arcDeg }
+
+    /// 둘레로 센 옆모습 사진 수 (meta.json objectOrbit.sideShots)
+    var sideShots: Int { viewAngles().count }
+
+    /// 지금 카메라에서, 아직 사진이 없는 가장 가까운 쪽. 한 바퀴를 다 덮었으면 nil.
+    /// 가구를 보고 왼쪽으로 옮기면 방향 각도가 커진다 (위에서 보면 시계 방향) → 빈 구간의 시작(from)에 먼저 닿고, 오른쪽으로 옮기면 끝(to)에 닿는다
+    func turn(camera T: simd_float4x4) -> Turn? {
+        let gaps = coverage.gaps
+        let f = -T.columns.2.xyz
+        guard !gaps.isEmpty, simd_length(SIMD2<Float>(f.x, f.z)) > 1e-3 else { return nil }
+        let now = Double(atan2(-f.z, -f.x)) * 180 / .pi
+        func wrap(_ x: Double) -> Double {
+            let r = x.truncatingRemainder(dividingBy: 360)
+            return r < 0 ? r + 360 : r
+        }
+        var best: (turn: Turn, deg: Double)?
+        for g in gaps {
+            let into = wrap(now - g.from)                    // 빈 구간의 시작에서 지금 방향까지
+            if into > 0, into < g.to - g.from { return .here }
+            let left = wrap(g.from - now), right = wrap(now - g.to)
+            if left < (best?.deg ?? .infinity) { best = (.left, left) }
+            if right < (best?.deg ?? .infinity) { best = (.right, right) }
+        }
+        return best?.turn
+    }
+
+    /// 가구 가운데를 topElevationDeg 보다 위에서 내려다본 사진 수
+    var topShots: Int {
+        guard let c = center else { return 0 }
+        return positions.filter { Self.elevationDeg($0, c) >= config.topElevationDeg }.count
+    }
+
+    var done: Bool { arcDeg >= config.enoughArcDeg && topShots >= config.topShotsWanted }
+
+    /// 진행 원 (0…1): 둘레 75 % + 위에서 내려다보기 25 %
+    var progress: Double {
+        min(1, arcDeg / config.enoughArcDeg) * 0.75 + min(1, Double(topShots) / Double(max(1, config.topShotsWanted))) * 0.25
+    }
+
+    /// 화면 아래 안내 문구
+    func hint(tracking: TrackingState, camera: simd_float4x4) -> String {
+        switch tracking {
+        case .none: return "카메라를 천천히 움직여 가구를 비춰 주세요"
+        case .limited: return "위치를 잡는 중이에요. 천천히 움직여 주세요"
+        case .normal: break
+        }
+        guard let c = center else { return "가구를 화면 가운데에 두고, 1~2 m 떨어져 옆에서(의자는 좌석 높이쯤) 비춰 주세요" }
+        let dist = simd_distance(camera.columns.3.xyz, c)
+        if dist < config.nearM { return "조금 뒤로 물러나 가구 전체가 화면에 들어오게 해 주세요" }
+        if dist > config.farM { return "가구에 조금 더 다가가 주세요 (1~2 m)" }
+        let cover = coverage, top = topShots
+        let arc = cover.arcDeg
+        let turned = "\(Int(arc.rounded()))°/\(Int(config.targetArcDeg))°", looked = "\(top)/\(config.topShotsWanted)"
+        if arc < config.wallArcDeg {
+            // 높이 든 채로 돌면 사진이 둘레로 세지지 않는다 (위에서 내려다본 사진). 반 바퀴를 넘긴 뒤에는 벽에 붙은 가구라
+            // 내려다보라고 할 수도 있어서 여기서만 낮추라고 한다
+            if Self.elevationDeg(camera.columns.3.xyz, c) > config.sideMaxElevationDeg {
+                return "폰을 낮춰 가구 옆모습을 비춰 주세요 — 의자는 좌석 높이쯤 (\(turned))"
+            }
+            return "가구를 화면 가운데에 두고 둘레를 옆으로 천천히 돌아 주세요 (\(turned))"
+        }
+        if arc < config.enoughArcDeg {                       // 반 바퀴는 넘었고 한 바퀴는 아직 (벽에 붙은 가구면 여기까지)
+            let side = turn(camera: camera)
+            if side == .here {
+                return "이쪽이 아직 안 찍혔어요 — 천천히 움직이며 찍어 주세요 (\(turned))"
+                    + (top < config.topShotsWanted ? ". 위에서 내려다본 사진도 필요해요 (\(looked))" : "")
+            }
+            let go = side == .left ? "아직 안 찍힌 쪽이 있어요 — 왼쪽으로 더 돌아 주세요"
+                : side == .right ? "아직 안 찍힌 쪽이 있어요 — 오른쪽으로 더 돌아 주세요" : "한 바퀴를 마저 돌아 주세요"
+            return "\(go) (\(turned)). "
+                + (top < config.topShotsWanted ? "벽에 붙어 못 돌면 폰을 높이 들어 위에서 내려다봐 주세요 (\(looked))" : "벽에 붙어 못 돌면 여기서 끝내도 돼요")
+        }
+        if top < config.topShotsWanted {
+            return "이제 폰을 높이 들어 위에서 내려다보며 가구를 비춰 주세요 (\(looked))"
+        }
+        return cover.largestGapDeg > config.sparseGapDeg
+            ? "충분합니다. 종료할 수 있어요 (천천히 한 바퀴 더 돌면 사진이 촘촘해져 더 정확해요)"
+            : "충분합니다. 종료할 수 있어요"
     }
 }
 

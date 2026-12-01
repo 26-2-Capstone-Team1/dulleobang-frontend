@@ -108,13 +108,14 @@ enum ServerErrorText {
         "CAPTURE_ZIP_TOO_LARGE": "촬영 파일이 너무 큽니다. 더 짧게 다시 촬영해 주세요.",
         "ACTIVE_JOB_EXISTS": "이미 3D 생성이 진행 중입니다. 끝난 뒤에 다시 시도해 주세요.",
         "ACTIVE_JOB_LIMIT": "3D 생성은 한 번에 3개까지 진행할 수 있습니다. 진행 중인 작업이 끝난 뒤에 다시 시도해 주세요.",
+        "JOB_NOT_RETRYABLE": "이 작업은 다시 시도해도 같은 결과라 다시 시도할 수 없어요. 다시 촬영해 주세요.",
         // 3D 공간 · 가구 구분 · 배치
         "SPACE_NOT_READY": "이 매물은 아직 3D 공간이 준비되지 않았습니다.",
         "ROOM_STATE_NOT_READY": "입주 예상 공간이 아직 준비되지 않았습니다.",
         "STALE_SPACE_VERSION": "그 사이 공간이나 가구 구분이 바뀌었습니다. 새로 불러온 뒤 다시 시도해 주세요.",
         "VERSION_MISMATCH": changedElsewhere,
         "PRECONDITION_FAILED": changedElsewhere,
-        "OBJECT_NOT_REMOVABLE": "뺄 수 없는 가구가 들어 있습니다. 개인 가구만 뺄 수 있습니다.",
+        "OBJECT_NOT_REMOVABLE": "서버가 뺄 수 없다고 정한 가구(고정 설비)가 들어 있습니다. 그 가구는 빼고 다시 골라 주세요.",
         "UNKNOWN_OBJECT": "목록에 없는 가구가 들어 있습니다. 새로 불러온 뒤 다시 골라 주세요.",
         "RESOURCE_IN_USE": "다른 곳에서 쓰고 있어 지울 수 없습니다.",
         "FURNITURE_NOT_READY": "3D 모델이 아직 준비되지 않은 가구가 있습니다.",
@@ -178,10 +179,15 @@ enum ServerErrorText {
     ]
 
     /// 실패한 AI 작업의 원인 코드 (GET /ai-jobs/{jobId} 의 error.code) → 문구
+    /// 대기열에서 3시간을 넘겨 백엔드가 실패 처리한 작업 ("AI queue wait exceeded 180 minutes.", 11.20)
+    static let queueTimeout = "AI 처리 대기 시간(3시간)이 지나 자동으로 실패 처리됐어요. 잠시 후 다시 올려 주세요."
+
     static let jobFailure: [String: String] = [
+        "QUEUE_TIMEOUT": queueTimeout,
+        "QUEUE_WAIT_EXCEEDED": queueTimeout,
         "INSUFFICIENT_FRAMES": "촬영한 사진이 부족합니다. 더 천천히, 빠진 곳 없이 다시 촬영해 주세요.",
         "TRACKING_UNSTABLE": "촬영 중 위치 추적이 불안정했습니다. 더 천천히 움직이며 다시 촬영해 주세요.",
-        "SCALE_UNRELIABLE": "공간의 크기를 정확히 재지 못했습니다. 다시 촬영해 주세요.",
+        "SCALE_UNRELIABLE": "크기를 정확히 재지 못해 3D 를 만들지 않았어요. 다시 촬영해 주세요.",
         "RECONSTRUCTION_FAILED": "3D 공간을 만들지 못했습니다. 다시 촬영해 주세요.",
         "SEGMENTATION_FAILED": "가구를 구분하지 못했습니다. 다시 촬영해 주세요.",
         "REMOVAL_FAILED": "가구를 뺀 공간을 만들지 못했습니다. 다시 시도해 주세요.",
@@ -402,13 +408,15 @@ final class APIClient {
     }
 
     /// ifMatch: 화면이 알고 있는 버전(예: 가구 구분의 objectsVersion). 없으면 기억해 둔 ETag 를 쓴다
+    /// idempotencyKey: 화면이 정한 Idempotency-Key (저장 버튼을 다시 눌러도 서버가 한 번만 처리하게). 없으면 요청마다 새로 만든다
     func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?, query: [URLQueryItem] = [],
-                                          ifMatch: String? = nil) async throws -> T {
+                                          ifMatch: String? = nil, idempotencyKey: String? = nil) async throws -> T {
         var req = request(method, path, query: query)
         if let body {
             req.httpBody = try encoder.encode(body)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        if let idempotencyKey { req.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         applySafetyHeaders(&req, method: method, path: path, ifMatch: ifMatch)
         var (data, resp) = try await perform(req, path: path, query: query)
         // 428 = 버전을 몰라서 못 보냄. 내 것만 있는 자원(배치)일 때만 지금 버전을 받아 한 번 다시 보낸다.
@@ -435,7 +443,9 @@ final class APIClient {
         return tag
     }
 
-    func post<T: Decodable, B: Encodable>(_ path: String, _ body: B) async throws -> T { try await send("POST", path, body: body) }
+    func post<T: Decodable, B: Encodable>(_ path: String, _ body: B, idempotencyKey: String? = nil) async throws -> T {
+        try await send("POST", path, body: body, idempotencyKey: idempotencyKey)
+    }
     func post<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await send("POST", path, body: Optional<Empty0>.none, query: query)
     }
