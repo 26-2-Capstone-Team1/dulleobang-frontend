@@ -445,6 +445,7 @@ final class SpaceViewerModel: ObservableObject {
 
     private func add(_ f: Furniture, x: Double, z: Double, yaw: Double, elevation: Double = 0) async {
         guard let uri = f.modelUri, let dims = f.dimensions else { return }
+        let generation = loadGeneration                 // 내려받는 사이 장면을 다시 열면 이 가구는 버린다 (새 장면이 다시 넣는다)
         do {
             let url: String
             if uri == MockBackend.boxModel {
@@ -452,6 +453,7 @@ final class SpaceViewerModel: ObservableObject {
             } else {
                 url = try await AssetCache.viewerURL(for: uri, defaultExt: "glb")
             }
+            guard generation == loadGeneration else { return }
             // 같은 가구가 두 번 들어가지 않게: 내려받는 동안 같은 가구를 또 고르거나, 저장된 배치를 되살리는 중에 고른 경우
             guard !placed.contains(where: { $0.id == f.id }) else { return }
             names[f.id] = f.label
