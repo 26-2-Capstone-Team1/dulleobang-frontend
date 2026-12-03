@@ -747,14 +747,14 @@ final class MockBackendTests: XCTestCase {
         }
     }
 
-    /// 가구 촬영 처리 작업이 대기열에 머물면 취소 (POST v1/ai-jobs/{id}/cancel) → 작업은 '취소됨', 가구는 다시 찍을 수 있게
+    /// 가구 촬영 처리 작업이 대기열에 머물면 취소 (POST ai-jobs/{id}/cancel) → 작업은 '취소됨', 가구는 다시 찍을 수 있게
     func testCancelQueuedFurnitureJob() async throws {
         let backend = MockBackend(storeURL: nil)
         let made: CreateFurnitureResponse = try await call(backend, "POST", "furniture", body: CreateFurnitureRequest(name: "식탁 의자", category: "chair"))
         let acc: Accepted = try await call(backend, "POST", "furniture/\(made.furnitureId)/captures")
         var mine = try await list(backend, "users/me/furniture", of: Furniture.self)
         XCTAssertEqual(mine.first { $0.furnitureId == made.furnitureId }?.activeJobId, acc.jobId, "처리 중인 작업 번호가 가구에 붙는다")
-        let _: Empty = try await call(backend, "POST", "v1/ai-jobs/\(acc.jobId)/cancel")
+        let _: Empty = try await call(backend, "POST", "ai-jobs/\(acc.jobId)/cancel")
         let job: AIJob = try await call(backend, "GET", "ai-jobs/\(acc.jobId)")
         XCTAssertTrue(job.isFailed, "취소도 끝난 것으로 (폴링이 멈춤)")
         XCTAssertEqual(job.statusLabel, "취소됨")

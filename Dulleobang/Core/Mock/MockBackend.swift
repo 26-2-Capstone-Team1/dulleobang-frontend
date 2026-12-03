@@ -241,7 +241,7 @@ actor MockBackend {
         if let c = match(r, "POST", "chat/:id") { return sendMessage(c[0], r.body, uid) }
 
         if let c = match(r, "GET", "ai-jobs/:id") { return jobStatus(c[0]) }
-        if let c = match(r, "POST", "v1/ai-jobs/:id/cancel") { return cancelJob(c[0]) }
+        if let c = match(r, "POST", "ai-jobs/:id/cancel") { return cancelJob(c[0]) }
 
         return fail(404, "데모 서버에 없는 API 입니다: \(r.method) /\(r.path)")
     }
@@ -1152,7 +1152,7 @@ actor MockBackend {
         return ok(f, status: 201)
     }
 
-    /// POST /api/v1/ai-jobs/{id}/cancel: 끝나지 않은 작업 취소 (가구 촬영 처리였으면 그 가구는 '취소됨'으로 다시 찍을 수 있다)
+    /// POST /api/ai-jobs/{id}/cancel: 끝나지 않은 작업 취소 (가구 촬영 처리였으면 그 가구는 '취소됨'으로 다시 찍을 수 있다)
     private func cancelJob(_ id: String) -> Out {
         guard let i = db.jobs.firstIndex(where: { $0.jobId == id }) else { return notFound("작업을 찾을 수 없습니다") }
         guard !db.jobs[i].finished else { return fail(409, "이미 끝난 작업입니다") }

@@ -72,7 +72,7 @@ struct MockJob: Codable {
     var duration: Double
     var startedAt: Date?                          // nil = 처음 조회할 때 시작 (데모 매물 105 의 "3D 생성 중")
     var finished: Bool
-    var canceled: Bool? = nil                     // POST v1/ai-jobs/{id}/cancel
+    var canceled: Bool? = nil                     // POST ai-jobs/{id}/cancel
 }
 
 struct MockProfile: Codable {

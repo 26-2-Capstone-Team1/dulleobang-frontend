@@ -442,7 +442,7 @@ s = 256 / pose["width"]; fx, fy, cx, cy = (pose["K"][k] * s for k in ("fx", "fy"
 | GET | `/catalog/furniture?category=&q=&cursor=&limit=` | | `{items:[CatalogItem], page:{nextCursor, hasNext}}` — 이케아 카탈로그(11.20, 백엔드 작업 중). 앱은 `limit=50` 으로 커서를 따라 끝까지 받고 종류 · 검색은 앱에서 거릅니다 |
 | GET | `/catalog/furniture/{catalogId}` | | `CatalogItem` + `model`(Furniture 의 model 과 같은 모양) |
 | POST | `/furniture/from-catalog` | `{catalogId, name?}` + `Idempotency-Key` | `201 Furniture` (바로 `READY`) — 카탈로그 가구를 내 가구로. 촬영 · 작업 폴링 없음 |
-| POST | `/v1/ai-jobs/{jobId}/cancel` | | 대기열에 머문 작업 취소 (백엔드 v1 경로 `/api/v1/…`, 11.20). 같은 대상을 다시 올릴 수 있게 됨 |
+| POST | `/ai-jobs/{jobId}/cancel` | | 대기열에 머문 작업 취소 (11.20 에는 `/api/v1/…`, 백엔드가 11.25 에 공개 API 를 `/api` 로 모으며 바뀜). 같은 대상을 다시 올릴 수 있게 됨 |
 
 **입주 상태 (명세 v1 방식)**: 가구 구분(개인 가구 / 임대 옵션)은 매물을 올린 중개사가 하고, 가구를 뺀 입주 상태는 매물을 보는 사람이 각자 만듭니다.
 앱의 ‘가구 빼 보기’는 11.20 부터 입주 상태를 만들지 않고(`POST /listings/{id}/room-states` 를 부르지 않음) 개인 가구를 켜고 꺼서 3D 에서만 빼 봅니다. 고정 설비(`removable: false`)는 가구 구분에서도 고를 수 없게 고정하고 목록 맨 아래에 둡니다. 입주 상태는 **만든 사람만** 볼 수 있어서 매물에는 붙지 않고, 앱은 `GET /listings/{id}/room-states` 로 내 것 중 최신 완성본(`READY`, 지금 `spaceVersion` 으로 만든 것)을 찾아 ‘입주 예상 공간’으로 엽니다. 요청에는 GET space 에서 받은 `spaceVersion` · `objectsVersion` 을 그대로 보내고, 그 사이 중개사가 구분을 바꾸면 서버는 409 를 돌려줍니다(앱은 다시 불러옴).
@@ -647,7 +647,7 @@ Xcode › Product › Test (시뮬레이터 가능). 충돌 판정 13개 시나�
   AI 팀 확인(11.21): `model.glb` 는 앞면 +Z · 가로 X 라 모형 가구와 같은 방향으로 놓입니다. 카탈로그 GLB 가 다른 규약(−Z 앞)이면 같은 yaw 에서 반대로 보입니다(실제 카탈로그 파일로는 아직 미확인).
 - **가구 촬영 처리 대기열 (백엔드 11.20)**: 가구 촬영(`POST /furniture/{id}/captures`) 작업은 처리할 워커가 아직 없어 `QUEUED` 에 머물고, 3시간이 지나면 백엔드가
   실패 처리합니다("AI queue wait exceeded 180 minutes." → 앱 문구 "AI 처리 대기 시간(3시간)이 지나 …"). 그동안 같은 가구는 다시 올릴 수 없고(409 `ACTIVE_JOB_EXISTS`) 동시 작업 3개 중 하나를 차지합니다.
-  앱: 촬영 화면의 대기 중 상태는 "AI 처리 대기 중" 으로 보이고 **대기 중인 작업 취소** 버튼이 있으며, 내 가구에서는 ‘AI 대기 중’ 가구를 왼쪽으로 밀어 **처리 취소**(`POST /api/v1/ai-jobs/{id}/cancel`, 가구의 `activeJobId`).
+  앱: 촬영 화면의 대기 중 상태는 "AI 처리 대기 중" 으로 보이고 **대기 중인 작업 취소** 버튼이 있으며, 내 가구에서는 ‘AI 대기 중’ 가구를 왼쪽으로 밀어 **처리 취소**(`POST /api/ai-jobs/{id}/cancel`, 가구의 `activeJobId`).
   AI 팀에 가구 촬영본을 보낼 때는 설정 › 오프라인 가구 촬영(서버에 올리지 않고 zip 만 만듦)을 쓰세요.
 - **화면 정리 (11.22, 폰에서 써 보며)**: 같은 말이 두 번 나오거나 눌러도 안 되는 것을 뺐습니다.
   채팅방 — 위쪽 제목(가격 · 지역 · 중개사무소: 바로 아래 매물 카드와 같은 말, iOS 26+ 에서 "월…" 로 잘렸음) · 눌러도 안 되는 ＋(첨부) 버튼.

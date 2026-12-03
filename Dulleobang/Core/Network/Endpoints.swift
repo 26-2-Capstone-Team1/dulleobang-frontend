@@ -392,10 +392,10 @@ enum ChatAPI {
 enum JobAPI {
     static func get(_ jobId: String) async throws -> AIJob { try await APIClient.shared.get("ai-jobs/\(jobId)") }
 
-    /// 작업 취소: POST /api/v1/ai-jobs/{id}/cancel (백엔드 v1 경로, 11.20). 대기열에 머문 작업을 정리해
+    /// 작업 취소. POST /api/ai-jobs/{id}/cancel (11.20 에는 /api/v1/…, 백엔드가 11.25 에 공개 API 를 /api 로 모으며 바뀜). 대기열에 머문 작업을 정리해
     /// 같은 대상을 다시 올리거나(409 ACTIVE_JOB_EXISTS) 사용자당 동시 작업 3개 자리를 비운다
     static func cancel(_ jobId: String) async throws {
-        let _: Empty = try await APIClient.shared.post("v1/ai-jobs/\(jobId)/cancel")
+        let _: Empty = try await APIClient.shared.post("ai-jobs/\(jobId)/cancel")
     }
 
     /// COMPLETED / FAILED 까지 폴링. 백엔드가 push 를 붙이면 이 함수만 교체하면 된다.
