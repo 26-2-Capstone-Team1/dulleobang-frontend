@@ -109,6 +109,34 @@ enum CollisionChecker {
         room.isMoveIn || !obj.canRemove
     }
 
+    /// 이 가구를 얹을 수 있는 윗면들의 높이(방 좌표 y, 낮은 것부터, 1 cm 안쪽은 하나로).
+    /// 가구 가운데가 그 물건의 윗면 위에 있고, 윗면이 가구 바닥 넓이의 절반 이상인 것만 (책상 위 스탠드, 서랍장 위 상자).
+    /// 자리를 차지하는 기존 가구(blocks)와 내가 배치한 다른 가구(others · othersY 의 윗끝)를 본다
+    static func supportTops(_ f: Rect2D, room: Room,
+                            others: [(id: String, rect: Rect2D)] = [],
+                            othersY: [String: ClosedRange<Double>] = [:]) -> [Double] {
+        var tops: [Double] = []
+        func consider(_ r: Rect2D, _ top: Double) {
+            if contains(r, x: f.cx, z: f.cz) && r.area >= 0.5 * f.area { tops.append(top) }
+        }
+        for obj in room.objects where blocks(obj, in: room) {
+            consider(.obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions), obj.position.y + obj.dimensions.height / 2)
+        }
+        for o in others {
+            if let y = othersY[o.id] { consider(o.rect, y.upperBound) }
+        }
+        var out: [Double] = []
+        for t in tops.sorted() where out.last.map({ t - $0 > 0.01 }) ?? true { out.append(t) }
+        return out
+    }
+
+    /// 점 (x, z) 가 사각형 안(테두리 포함)에 있는가
+    static func contains(_ r: Rect2D, x: Double, z: Double) -> Bool {
+        let ux = axis(r.yawDeg), uz = axis(r.yawDeg + 90)
+        let dx = x - r.cx, dz = z - r.cz
+        return abs(dx * ux.x + dz * ux.z) <= r.hx + eps && abs(dx * uz.x + dz * uz.z) <= r.hz + eps
+    }
+
     /// SAT: 두 OBB 의 최소 겹침 깊이. 겹치지 않으면 0.
     static func overlap(_ a: Rect2D, _ b: Rect2D) -> Double {
         let axes = [axis(a.yawDeg), axis(a.yawDeg + 90), axis(b.yawDeg), axis(b.yawDeg + 90)]

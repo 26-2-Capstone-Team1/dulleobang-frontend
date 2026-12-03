@@ -172,4 +172,43 @@ final class CollisionCheckerTests: XCTestCase {
         let high = CollisionChecker.check(shelf, topY: 1.5, room: room(), yRange: 1.2...1.5)
         XCTAssertTrue(high.contains { $0.type == "window" })
     }
+
+    // MARK: - 얹기 (12.03): 아래에 있는 가구 윗면
+
+    /// 책상 위에 둔 스탠드는 책상 윗면(0.74 m)에, 책장과 책상이 겹친 곳이면 둘 다(낮은 것부터)
+    func testSupportTopsFromPlacedFurniture() {
+        let desk = Rect2D(cx: 0, cz: 0, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let lamp = Rect2D(cx: 0.2, cz: 0.1, hx: 0.1, hz: 0.1, yawDeg: 30)
+        XCTAssertEqual(CollisionChecker.supportTops(lamp, room: room(), others: [(id: "desk", rect: desk)],
+                                                    othersY: ["desk": 0...0.74]), [0.74])
+        let shelf = Rect2D(cx: 0.2, cz: 0, hx: 0.3, hz: 0.2, yawDeg: 0)
+        XCTAssertEqual(CollisionChecker.supportTops(lamp, room: room(), others: [(id: "shelf", rect: shelf), (id: "desk", rect: desk)],
+                                                    othersY: ["shelf": 0.9...1.2, "desk": 0...0.74]), [0.74, 1.2])
+    }
+
+    /// 가운데가 윗면 밖이거나, 윗면이 가구 바닥의 절반보다 작으면 얹지 않는다. 높이를 모르는 가구도 빼고
+    func testSupportTopsNeedCenterAndRoom() {
+        let desk = Rect2D(cx: 0, cz: 0, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let off = Rect2D(cx: 0.7, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0)            // 가운데가 책상 밖
+        XCTAssertEqual(CollisionChecker.supportTops(off, room: room(), others: [(id: "desk", rect: desk)],
+                                                    othersY: ["desk": 0...0.74]), [])
+        let stool = Rect2D(cx: 0, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0)
+        let box = Rect2D(cx: 0, cz: 0, hx: 0.2, hz: 0.2, yawDeg: 0)              // 의자 윗면이 상자 바닥의 1/4
+        XCTAssertEqual(CollisionChecker.supportTops(box, room: room(), others: [(id: "stool", rect: stool)],
+                                                    othersY: ["stool": 0...0.45]), [])
+        XCTAssertEqual(CollisionChecker.supportTops(stool, room: room(), others: [(id: "desk", rect: desk)]), [])
+    }
+
+    /// 자리를 차지하는 기존 가구(대여 옵션 서랍장)는 얹을 곳, 이사 때 빠지는 개인 가구는 아님
+    func testSupportTopsFromRoomObjects() {
+        let objs = [
+            SceneObject(objectId: "o1", category: "desk", position: Vec3(x: 0, y: 0.4, z: 0), rotation: Rotation(yaw: 0),
+                        dimensions: Dimensions(width: 1, height: 0.8, depth: 0.6), ownershipType: "PERSONAL"),
+            SceneObject(objectId: "o2", category: "storage", position: Vec3(x: 1, y: 0.5, z: 1), rotation: Rotation(yaw: 90),
+                        dimensions: Dimensions(width: 0.8, height: 1.0, depth: 0.4), ownershipType: "RENTAL_OPTION"),
+        ]
+        let r = room(objects: objs)
+        XCTAssertEqual(CollisionChecker.supportTops(Rect2D(cx: 0, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0), room: r), [])
+        XCTAssertEqual(CollisionChecker.supportTops(Rect2D(cx: 1.05, cz: 1.3, hx: 0.1, hz: 0.1, yawDeg: 0), room: r), [1.0])
+    }
 }

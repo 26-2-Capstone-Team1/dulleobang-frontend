@@ -390,6 +390,9 @@ struct SpaceViewerView: View {
                 Button { model.raiseSelected(by: SpaceViewerModel.elevationStep) } label: { Image(systemName: "chevron.up") }
                     .disabled(!model.canRaiseSelected)
                     .accessibilityLabel("5cm 올리기")
+                Button { model.stackSelected() } label: { Image(systemName: "square.stack.3d.up") }
+                    .disabled(!model.canStackSelected)
+                    .accessibilityLabel("아래 가구 위에 얹기")
             }
         }
         .buttonStyle(.bordered)

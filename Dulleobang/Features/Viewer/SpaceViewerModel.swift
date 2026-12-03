@@ -530,6 +530,35 @@ final class SpaceViewerModel: ObservableObject {
         setElevation(i, 0)
     }
 
+    /// 고른 가구를 그 아래에 있는 가구 윗면에 얹는다 (책상 위 스탠드). 윗면이 여럿이면(선반 위 · 책상 위)
+    /// 누를 때마다 지금보다 한 단 높은 곳으로, 맨 위 다음은 다시 가장 낮은 곳으로
+    func stackSelected() {
+        guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
+        let levels = stackLevels(i)
+        guard let next = levels.first(where: { $0 > placed[i].elevation + 0.005 }) ?? levels.first else { return }
+        setElevation(i, next)
+    }
+
+    /// 얹을 곳이 있고, 지금 그 자리 하나에만 있는 게 아닐 때
+    var canStackSelected: Bool {
+        guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return false }
+        let levels = stackLevels(i)
+        return !(levels.isEmpty || (levels.count == 1 && abs(levels[0] - placed[i].elevation) < 0.005))
+    }
+
+    /// 가구 i 를 얹을 수 있는 높이들 (바닥에서 밑면까지, m). 천장에 닿지 않는 것만
+    private func stackLevels(_ i: Int) -> [Double] {
+        guard let room else { return [] }
+        let others = placed.indices.filter { $0 != i }.map { (id: placed[$0].id, rect: placed[$0].rect) }
+        let othersY = Dictionary(placed.indices.filter { $0 != i }
+                                    .map { (placed[$0].id, placed[$0].yRange(floorY: room.floorY)) },
+                                 uniquingKeysWith: { a, _ in a })
+        let top = maxElevation(placed[i].dims)
+        return CollisionChecker.supportTops(placed[i].rect, room: room, others: others, othersY: othersY)
+            .map { $0 - room.floorY }
+            .filter { $0 > 0.005 && $0 <= top + 0.0001 }
+    }
+
     /// 고른 가구를 더 올릴 수 있는가 (천장 아래) · 내릴 수 있는가 (바닥 위)
     var canRaiseSelected: Bool { selected.map { $0.elevation < maxElevation($0.dims) - 0.001 } ?? false }
     var canLowerSelected: Bool { selected.map { $0.elevation > 0.001 } ?? false }
