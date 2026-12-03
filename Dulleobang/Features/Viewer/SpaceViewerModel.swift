@@ -331,6 +331,7 @@ final class SpaceViewerModel: ObservableObject {
             if hasScene { sceneSentGeneration = generation } else { failedGeneration = generation }
             pendingCarry = nil
             if let carried { placed = carried }     // 씬을 못 바꿨으니 화면에 남은 가구를 계속 다룰 수 있게
+            if !restorePending { settleOrphans(); recheckAll() }
             self.error = error.userMessage
             loading = nil
             // 저장된 배치를 되살리던 중이었으면 화면에 남은 앞 장면에서 이어서 (이미 놓인 것은 건너뛴다)
@@ -578,7 +579,7 @@ final class SpaceViewerModel: ObservableObject {
 
     /// 가구 i 를 얹을 수 있는 윗면들 (높이 = 바닥에서 밑면까지, m). 천장에 닿지 않는 것만.
     /// 가구 i 와 그 위에 얹힌 가구들은 윗면 · 걸림 후보에서 뺀다 (함께 움직이므로)
-    private func stackLevels(_ i: Int) -> [(elevation: Double, id: String)] {
+    private func stackLevels(_ i: Int, clearance: Bool = true) -> [(elevation: Double, id: String)] {
         guard let room else { return [] }
         let skip = Set(dependents(of: placed[i].id)).union([i])
         let rest = placed.indices.filter { !skip.contains($0) }
@@ -586,7 +587,8 @@ final class SpaceViewerModel: ObservableObject {
         let othersY = Dictionary(rest.map { (placed[$0].id, placed[$0].yRange(floorY: room.floorY)) },
                                  uniquingKeysWith: { a, _ in a })
         let top = stackCeiling(i)
-        return CollisionChecker.supports(placed[i].rect, height: placed[i].dims.height, room: room, others: others, othersY: othersY)
+        return CollisionChecker.supports(placed[i].rect, height: placed[i].dims.height, room: room, others: others, othersY: othersY,
+                                         clearance: clearance)
             .map { (elevation: $0.top - room.floorY, id: $0.id) }
             .filter { $0.elevation > 0.005 && $0.elevation <= top + 0.0001 }
     }
@@ -597,7 +599,7 @@ final class SpaceViewerModel: ObservableObject {
     private func settleIfResting(_ i: Int) {
         guard placed[i].supportedBy != nil || placed[i].elevation < 0.005 else { return }
         let bottom = placed[i].elevation
-        let on = stackLevels(i).last { $0.elevation <= bottom + 0.01 }
+        let on = stackLevels(i, clearance: false).last { $0.elevation <= bottom + 0.01 }
         setElevation(i, on?.elevation ?? 0, supportedBy: on?.id)
     }
 
@@ -630,14 +632,19 @@ final class SpaceViewerModel: ObservableObject {
         return max(0, top)
     }
 
-    /// 받친 가구(내가 놓은 가구 · 자리를 차지하는 기존 가구)가 없어진 가구는 아래로 떨어진다:
-    /// 가구 빼 보기로 숨긴 기존 가구, 구분이 바뀐 가구, 되살리지 못한 가구 위에 있던 것
+    /// 얹혀 있다고 적힌 가구가 정말 그 높이의 윗면 위에 있는지 본다. 받침이 없어졌거나(가구 빼 보기로 숨긴 기존 가구,
+    /// 되살리지 못한 가구) 자리를 옮겼으면(되살리는 동안 먼저 돌아온 책상을 옮김) 아래로 떨어지고, 같은 높이의 다른 윗면 위면
+    /// 그것을 받침으로 적는다. 저장된 배치를 되살리거나 장면을 다시 여는 중(가구가 하나씩 돌아오는 중)에는 하지 않는다 —
+    /// 끝날 때 한 번 한다. 낮은 가구부터 (떨어진 받침이 위의 것을 데리고 간 뒤에 위의 것을 본다)
     private func settleOrphans() {
-        guard let room else { return }
-        let present = Set(placed.map(\.id))
-            .union(room.objects.filter { CollisionChecker.blocks($0, in: room) }.map(\.objectId))
-        for k in placed.indices {
-            if let s = placed[k].supportedBy, !present.contains(s) { settleIfResting(k) }
+        guard room != nil, !restorePending, pendingCarry == nil else { return }
+        for k in placed.indices.sorted(by: { placed[$0].elevation < placed[$1].elevation }) {
+            guard placed[k].supportedBy != nil else { continue }
+            if let on = stackLevels(k, clearance: false).first(where: { abs($0.elevation - placed[k].elevation) < 0.01 }) {
+                placed[k].supportedBy = on.id
+            } else {
+                settleIfResting(k)
+            }
         }
     }
 

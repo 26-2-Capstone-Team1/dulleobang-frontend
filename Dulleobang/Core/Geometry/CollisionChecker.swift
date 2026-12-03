@@ -116,14 +116,18 @@ enum CollisionChecker {
     }
 
     /// 이 가구(바닥 사각형 f, 높이 height)를 얹을 수 있는 윗면들 (낮은 것부터, 1 cm 안쪽은 아래 것 하나로).
-    /// 가구 바닥 넓이의 80 % 이상이 그 윗면 위에 있고, 그 위로 가구 높이만큼 다른 것이 없을 때 (AI 팀 요청 9, 12.03).
-    /// 윗면 후보: 자리를 차지하는 기존 가구(blocks)와 내가 배치한 다른 가구(others, 높이는 othersY — 높이를 모르는 가구는 빼고).
-    /// 천장은 보지 않는다 (부르는 쪽이 띄울 수 있는 높이로 거른다)
+    /// 가구 바닥 넓이의 80 % 이상이 그 윗면 위에 있을 때 (AI 팀 요청 9, 12.03). clearance 면 그 위로 가구 높이만큼 다른 것이
+    /// 없어야 한다 (얹기 · ↑↓: 선반 칸이 낮거나 위에 다른 가구가 있으면 안 됨). 중력(떨어질 곳 찾기)은 clearance 없이:
+    /// 옆 물건에 조금 걸려도 받치던 윗면을 뚫고 떨어지지 않게 (걸림은 충돌로 보인다).
+    /// 윗면 후보: 방에 보이는 기존 가구(room.objects — 이사 때 빠질 개인 가구도 지금 보이면 받침)와 내가 배치한 다른 가구
+    /// (others, 높이는 othersY — 높이를 모르는 가구는 빼고). 천장은 보지 않는다 (부르는 쪽이 띄울 수 있는 높이로 거른다)
     static func supports(_ f: Rect2D, height: Double, room: Room,
                          others: [(id: String, rect: Rect2D)] = [],
-                         othersY: [String: ClosedRange<Double>] = [:]) -> [Support] {
+                         othersY: [String: ClosedRange<Double>] = [:],
+                         clearance: Bool = true) -> [Support] {
+        guard f.area > 1e-9 else { return [] }
         var cands: [(id: String, rect: Rect2D, bottom: Double, top: Double)] = []
-        for obj in room.objects where blocks(obj, in: room) {
+        for obj in room.objects {
             let h = obj.dimensions.height / 2
             cands.append((id: obj.objectId, rect: Rect2D.obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions),
                           bottom: obj.position.y - h, top: obj.position.y + h))
@@ -135,9 +139,10 @@ enum CollisionChecker {
         for c in cands.sorted(by: { $0.top < $1.top }) where intersectionArea(f, c.rect) >= 0.8 * f.area {
             if let last = out.last, c.top - last.top <= 0.01 { continue }
             let lo = c.top, hi = c.top + height
-            // 그 윗면에 놓았을 때 다른 것과 높이 · 자리가 겹치면 (선반 칸이 낮다, 위에 다른 가구가 있다) 못 놓는다
-            let blocked = cands.contains { d in
-                d.id != c.id && min(hi, d.top) - max(lo, d.bottom) > 0.001 && overlap(f, d.rect) > 0
+            // 그 윗면에 놓았을 때 다른 것과 높이 · 자리가 겹치면 (선반 칸이 낮다, 위에 다른 가구가 있다) 못 놓는다.
+            // 윗면이 1 cm 안으로 같은 이웃(책상 옆 0.5 cm 높은 서랍장)은 같은 높이로 보고 걸림이 아니다 (위의 1 cm 묶음과 같게)
+            let blocked = clearance && cands.contains { d in
+                d.id != c.id && d.top - c.top > 0.01 && min(hi, d.top) - max(lo, d.bottom) > 0.001 && overlap(f, d.rect) > 0
             }
             if !blocked { out.append(Support(top: c.top, id: c.id)) }
         }

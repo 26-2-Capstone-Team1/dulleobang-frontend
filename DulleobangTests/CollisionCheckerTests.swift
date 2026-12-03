@@ -176,8 +176,8 @@ final class CollisionCheckerTests: XCTestCase {
     // MARK: - 얹기 · 중력 (12.03, AI 팀 요청 9): 아래 가구 윗면
 
     private func tops(_ f: Rect2D, height: Double, room r: Room? = nil, _ others: [(id: String, rect: Rect2D)] = [],
-                      _ ys: [String: ClosedRange<Double>] = [:]) -> [Double] {
-        CollisionChecker.supports(f, height: height, room: r ?? room(), others: others, othersY: ys).map(\.top)
+                      _ ys: [String: ClosedRange<Double>] = [:], clearance: Bool = true) -> [Double] {
+        CollisionChecker.supports(f, height: height, room: r ?? room(), others: others, othersY: ys, clearance: clearance).map(\.top)
     }
 
     func testIntersectionArea() {
@@ -197,8 +197,9 @@ final class CollisionCheckerTests: XCTestCase {
         let shelf = Rect2D(cx: 0.2, cz: 0, hx: 0.3, hz: 0.2, yawDeg: 0)                     // 스탠드 바닥의 96 % 가 선반 위
         let both: [(id: String, rect: Rect2D)] = [(id: "shelf", rect: shelf), (id: "desk", rect: desk)]
         XCTAssertEqual(tops(lamp, height: 0.1, both, ["shelf": 0.9...1.2, "desk": 0...0.74]), [0.74, 1.2])
-        // 30 cm 스탠드는 책상(0.74)과 선반 밑(0.9) 사이에 안 들어간다
+        // 30 cm 스탠드는 책상(0.74)과 선반 밑(0.9) 사이에 안 들어간다. 중력(clearance 없이)으로는 책상도 받침
         XCTAssertEqual(tops(lamp, height: 0.3, both, ["shelf": 0.9...1.2, "desk": 0...0.74]), [1.2])
+        XCTAssertEqual(tops(lamp, height: 0.3, both, ["shelf": 0.9...1.2, "desk": 0...0.74], clearance: false), [0.74, 1.2])
         let ids = CollisionChecker.supports(lamp, height: 0.1, room: room(), others: both,
                                             othersY: ["shelf": 0.9...1.2, "desk": 0...0.74]).map(\.id)
         XCTAssertEqual(ids, ["desk", "shelf"])
@@ -217,7 +218,19 @@ final class CollisionCheckerTests: XCTestCase {
         XCTAssertEqual(tops(stool, height: 0.3, d), [])
     }
 
-    /// 자리를 차지하는 기존 가구(대여 옵션 수납장)는 윗면, 이사 때 빠지는 개인 가구는 아님
+    /// 책상(0.740) 옆에 0.5 cm 높은 서랍장이 붙어 있어도 책상 위 스탠드가 조금 걸친 것 때문에 책상을 못 쓰지 않는다
+    func testNeighbourWithinOneCentimetreDoesNotBlock() {
+        let desk = Rect2D(cx: 0, cz: 0, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let drawer = Rect2D(cx: 0.8, cz: 0, hx: 0.2, hz: 0.3, yawDeg: 0)
+        let lamp = Rect2D(cx: 0.53, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0)                     // 85 % 가 책상 위, 15 % 가 서랍장 위
+        let o: [(id: String, rect: Rect2D)] = [(id: "desk", rect: desk), (id: "drawer", rect: drawer)]
+        XCTAssertEqual(tops(lamp, height: 0.3, o, ["desk": 0...0.740, "drawer": 0...0.745]), [0.740])
+        // 2 cm 높은 이웃은 걸린다 (얹기에서), 중력에서는 아니다
+        XCTAssertEqual(tops(lamp, height: 0.3, o, ["desk": 0...0.740, "drawer": 0...0.76]), [])
+        XCTAssertEqual(tops(lamp, height: 0.3, o, ["desk": 0...0.740, "drawer": 0...0.76], clearance: false), [0.740])
+    }
+
+    /// 방에 보이는 기존 가구는 윗면 (대여 옵션 수납장, 지금 보이는 개인 책상도)
     func testSupportsFromRoomObjects() {
         let objs = [
             SceneObject(objectId: "o1", category: "desk", position: Vec3(x: 0, y: 0.4, z: 0), rotation: Rotation(yaw: 0),
@@ -226,7 +239,7 @@ final class CollisionCheckerTests: XCTestCase {
                         dimensions: Dimensions(width: 0.8, height: 1.0, depth: 0.4), ownershipType: "RENTAL_OPTION"),
         ]
         let r = room(objects: objs)
-        XCTAssertEqual(tops(Rect2D(cx: 0, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0), height: 0.2, room: r), [])
+        XCTAssertEqual(tops(Rect2D(cx: 0, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0), height: 0.2, room: r), [0.8])
         let s = CollisionChecker.supports(Rect2D(cx: 1.05, cz: 1.3, hx: 0.1, hz: 0.1, yawDeg: 0), height: 0.2, room: r)
         XCTAssertEqual(s, [CollisionChecker.Support(top: 1.0, id: "o2")])
     }
