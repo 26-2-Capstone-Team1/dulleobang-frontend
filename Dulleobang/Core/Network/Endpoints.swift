@@ -261,7 +261,8 @@ enum FurnitureAPI {
     }
     /// 내가 촬영한 방의 가구를 내 가구로 가져온다 (가구 구분에서 개인 가구로 정하고 저장할 때, 11.20).
     /// 서버는 그 가구의 GLB(objects[].modelUri, 없으면 치수 상자)와 치수를 내 가구로 복사하고, 같은 가구는 한 번만 만든다.
-    /// 백엔드 연결 전이라 경로 · 본문은 앱이 먼저 정한 것 (README)
+    /// 경로와 본문은 앱이 먼저 정했고, 백엔드가 12.03 에 이 형식 그대로 추가하기로 했다 (본인 매물의 개인 가구만, 같은 가구는 다시 보내도 한 번만).
+    /// 서버에 아직 없으면(404) 부르는 쪽이 넘어간다
     static func importFromSpace(listingId: String, objects: [SceneObject], names: [String: String]) async throws {
         let items = objects.map {
             ObjectImportRequest.Item(objectId: $0.objectId, name: names[$0.objectId] ?? Fmt.objectLabel($0.category),
@@ -340,7 +341,7 @@ enum AssetAPI {
 /// 사진 한 장으로 가구 3D 만들기 (온라인 가구 · SAM 3D)
 ///  - 생성 POST /furniture/sam3d-jobs {name, image(칠한 가구만 남긴 RGBA PNG data URL), dimensions} → 202 {studioJobId} (백엔드 11.21)
 ///  - 저장 POST /furniture/sam3d-imports {studioJobId, name, category} (백엔드 11.20)
-///  - 상태 GET /furniture/sam3d-jobs/{studioJobId} 는 아직 정해지지 않아 앱이 먼저 정한 경로 (없으면 '저장해 보기')
+///  - 상태 GET /furniture/sam3d-jobs/{studioJobId} (백엔드 mobile-openapi.json 에 있음, 11.25. 응답이 없으면 '저장해 보기')
 enum Sam3DAPI {
     /// 3D 만들기 시작 (백엔드 11.21): POST /furniture/sam3d-jobs, JSON {name, image, dimensions} + Idempotency-Key → 202 {studioJobId}.
     /// cutout = 칠한 가구만 남긴 RGBA PNG (BrushMask.cutoutPNG), dims = 미터. 종류는 저장(sam3d-imports) 때 보낸다

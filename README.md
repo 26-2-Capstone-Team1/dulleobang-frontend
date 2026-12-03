@@ -349,7 +349,7 @@ RoomPlan 벽(30 cm 간격) · 바닥(벽을 이어 만든 다각형 안, 40 cm �
   이 크기로 결과가 나옵니다(카테고리는 백엔드가 작업 입력에 넣기로 해서 앱에서 더 할 일 없음). 셋 다 비우면 보내지 않고, 하나만 넣으면 셋 다 넣으라고 막습니다. 데모 서버는 이 크기를 결과 크기로 씁니다.
 - **가구 촬영 사진 수 상한 (11.21)**: 백엔드는 가구 ZIP 을 사진 **300장**까지만 받습니다(초당 약 5장이라 1분 넘게 찍으면 거부됨). 앱은 촬영 중에는 그대로 저장하고, 끝낼 때 300장보다 많으면
   전체를 300구간으로 고르게 나눠 구간마다 한 장(추적 normal → 덜 흔들림 → 구간 가운데 순)만 남긴 뒤 `frames/` · `depth/` · `depth_vis/` · `confidence/` · `confidence_vis/` 를 0 부터 다시 번호를 매깁니다
-  (`poses.json` · `depth.json` · `meta.json` 의 `frameCount` 도 남긴 사진 기준). `meta.json` 의 `sampling.maxFrames`(300)와 `sampling.capturedFrames`(솎기 전 장 수, 솎았을 때만)에 적힙니다.
+  (`poses.json` · `depth.json` · `meta.json` 의 `frameCount` 도 남긴 사진 기준). `meta.json` 의 `sampling.maxFrames`(300)와 `sampling.capturedFrames`(솎기 전 장 수, 솎았을 때만)에 적힙니다. 백엔드도 이 300장 선별 방식에 맞추기로 했습니다(12.03).
   코드: `FrameThinning`(CaptureRecorder.swift), 상한은 `AppConfig.furnitureMaxFrames`.
 - **가구 3D 의 알려진 한계 (AI 팀 11.21)**: 유리 상판 탁자는 실패합니다. 다리가 별 모양인 사무용 의자는 폭이 작게 나올 수 있고, 벽에 붙은 가구의 깊이는 확인되지 않았습니다.
   가구 등록 화면("이런 가구는 잘 안 될 수 있어요")과 가구 촬영 전 확인에 보여 줍니다(`FurnitureCaptureLimits`).
@@ -436,7 +436,7 @@ s = 256 / pose["width"]; fx, fy, cx, cy = (pose["K"][k] * s for k in ("fx", "fy"
 | GET | `/furniture/{id}` | | `Furniture` |
 | DELETE | `/furniture/{id}` | (서버가 `If-Match` 를 요구하면 GET 의 ETag) | `204` — 내 가구 지우기 |
 | POST | `/furniture/sam3d-imports` | `{studioJobId, name, category}` + `Idempotency-Key` | 완성된 SAM 3D 모델 · 치수를 내 가구에 저장 (백엔드 구현 완료 11.20) |
-| POST | `/furniture/object-imports` | `{listingId, objects: [{objectId, name, category}]}` | 내 매물의 가구(`objects[].modelUri`, 없으면 치수 상자 · `dimensions`)를 내 가구로 복사. 같은 매물 · 가구는 한 번만, 남의 매물은 403 — **앱이 먼저 정한 것 (백엔드 연결 전)** |
+| POST | `/furniture/object-imports` | `{listingId, objects: [{objectId, name, category}]}` | 내 매물의 가구(`objects[].modelUri`, 없으면 치수 상자 · `dimensions`)를 내 가구로 복사. 같은 매물 · 가구는 한 번만, 남의 매물은 403. 앱이 먼저 정한 형식이고, 백엔드가 12.03 에 이 형식 그대로 추가하기로 했습니다 (본인 매물에서 개인 가구로 정한 것만, 같은 가구를 다시 보내도 한 번만 만듦) |
 | POST | `/furniture/sam3d-jobs` | JSON `{name, image, dimensions:{width, height, depth}}`(m) + `Idempotency-Key`. `image` = `data:image/png;base64,…`: 칠한 마스크를 사진의 알파로 넣은 RGBA PNG 한 장(칠한 곳 = 원래 색, 나머지 = 투명). mask · boundingBox 는 보내지 않음 | `202 {studioJobId}` (백엔드 스펙 11.21) |
 | GET | `/furniture/sam3d-jobs/{jobId}` | | 진행 상태. **스펙에 없어 백엔드 확인 필요**: 404 · 405 면 앱은 "진행 상태는 아직 볼 수 없어요"와 함께 ‘다 만들어졌으면 내 가구에 저장’ 버튼을 보여 줌 |
 | GET | `/catalog/furniture?category=&q=&cursor=&limit=` | | `{items:[CatalogItem], page:{nextCursor, hasNext}}` — 이케아 카탈로그(11.20, 백엔드 작업 중). 앱은 `limit=50` 으로 커서를 따라 끝까지 받고 종류 · 검색은 앱에서 거릅니다 |
@@ -574,7 +574,9 @@ SDK 연결은 `App/Session.swift` 의 `SocialLogin` 한 곳입니다(2026-11-19 
 - **거울 (AI 팀 12.03, mirror.json)**: 앱이 거울 사각형(`center`, `normal`, `u`, `v` 는 미터 ARKit 좌표의 배열이나 {x, y, z}, `width`, `height`)에
   three.js `Reflector` 로 평면 반사를 그립니다(반사 카메라와 렌더 텍스처, 웹 shell.html 과 같은 방식). 텍스처는 1 m 에 300 px 쯤(화면 밀도 반영), 1024 px 까지이고, 화면 밖이거나 뒤에서 보면 그리지 않습니다.
   법선이 벽 쪽을 보고 와도 방 안쪽으로 돌려 씁니다. 앱은 공간 응답의 `mirrors`(배열) 또는 `mirror`(하나)를 먼저 보고, 없으면 `mirrorUri`(mirror.json 주소)를 받아 읽습니다.
-  mirror.json 은 배열, `{"mirrors": [...]}`, 거울 하나 중 어느 모양이어도 됩니다. **서버 필드 이름은 아직 정해지지 않았습니다** (정해지면 `SpaceResponse` 에서 맞춤).
+  mirror.json 은 배열, `{"mirrors": [...]}`, 거울 하나 중 어느 모양이어도 됩니다.
+  서버는 공간 응답의 `mirrors` 배열을 표준으로 씁니다(백엔드 12.03 확정). 항목마다 `center`, `normal`, `u`, `v`, `width`, `height` 이고,
+  위치와 방향은 방 GLB 와 같은 좌표계, 크기는 미터입니다. JSON 파일로 줄 때는 `mirrorUri` 입니다. `mirror`(하나)도 계속 읽습니다.
 - **objects.json (AI 팀 12.03)**: `labelKo`(없으면 `label_ko`)가 있으면 가구 구분, 가구 빼기 목록과 3D 라벨에 그 이름을 씁니다(같은 이름이 둘 이상이면 번호).
   RoomPlan 밖에서 잰 물체(천장 빨래건조대 `rack_1` 등)처럼 `category` 가 없으면 `other` 로 읽고, `modelUri` 가 있으면 그 모델을 그립니다. 항목 하나를 못 읽어도 나머지로 방을 엽니다.
   `removable: false`(에어컨, 세면대, 싱크대, 상부장, 하부장, 변기, 세탁기, 천장 건조대)는 고정 설비라 가구 빼기 목록에서 빠지고 가구 구분에서는 바꿀 수 없게 잠깁니다. 충돌 판정에는 늘 들어갑니다. 방에 원래 있던 가구는 앱에서 옮길 수 없습니다.

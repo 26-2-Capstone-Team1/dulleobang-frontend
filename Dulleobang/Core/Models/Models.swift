@@ -398,7 +398,7 @@ struct MirrorPlane: Codable, Hashable {
     }
 }
 
-/// POST /furniture/object-imports — 내가 촬영한 방에서 개인 가구로 정한 가구를 내 가구로 가져온다 (11.20, 백엔드 연결 전)
+/// POST /furniture/object-imports. 내가 촬영한 방에서 개인 가구로 정한 가구를 내 가구로 가져온다 (11.20 앱 제안, 12.03 백엔드가 이 형식으로 추가하기로 함)
 struct ObjectImportRequest: Codable {
     struct Item: Codable { var objectId: String; var name: String; var category: String }
     var listingId: String
