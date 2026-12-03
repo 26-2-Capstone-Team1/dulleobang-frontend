@@ -214,6 +214,10 @@ final class SpaceViewerModel: ObservableObject {
         }
         placed = []
         selectedId = nil
+        // 화면에 남은 장면의 방 정보: 새 장면을 뷰어에 보내기 전에 실패하면 되돌린다 (높이 · 받침 · 중력은 화면의 장면으로 잰다)
+        let shown = (room: room, baseFloorY: baseFloorY, boundsAdopted: boundsAdopted, removedIds: removedIds, objects: objects,
+                     previewRemovedIds: previewRemovedIds, names: names, dimensionsText: dimensionsText,
+                     openedMesh: openedMesh, nextMesh: nextMesh)
         do {
             let space = try await ListingAPI.space(listingId)
             if isStale() { return }
@@ -331,7 +335,20 @@ final class SpaceViewerModel: ObservableObject {
             if hasScene { sceneSentGeneration = generation } else { failedGeneration = generation }
             pendingCarry = nil
             if let carried { placed = carried }     // 씬을 못 바꿨으니 화면에 남은 가구를 계속 다룰 수 있게
-            // (여기서는 받침을 다시 보지 않는다: 화면에는 앞 장면이 남아 있는데 room 은 새 장면 것일 수 있다)
+            // 새 장면은 뷰어에 가지 않았다 (loadScene 앞에서만 실패한다): 방 정보도 화면에 남은 앞 장면 것으로 되돌린다.
+            // 안 그러면 구조 없는 방에서 새 장면의 임시 바닥(0)으로 높이를 재어 가구가 기존 가구 속에 들어간다
+            if hasScene {
+                room = shown.room
+                baseFloorY = shown.baseFloorY
+                boundsAdopted = shown.boundsAdopted
+                removedIds = shown.removedIds
+                objects = shown.objects
+                previewRemovedIds = shown.previewRemovedIds
+                names = shown.names.merging(names) { old, _ in old }
+                dimensionsText = shown.dimensionsText
+                openedMesh = shown.openedMesh
+                nextMesh = shown.nextMesh
+            }
             self.error = error.userMessage
             loading = nil
             // 저장된 배치를 되살리던 중이었으면 화면에 남은 앞 장면에서 이어서 (이미 놓인 것은 건너뛴다)
@@ -441,13 +458,15 @@ final class SpaceViewerModel: ObservableObject {
             // 맨 아래 가구(내 가구에 얹히지 않은 것)마다 위에 얹힌 것까지 함께 내린다
             let ids = Set(placed.map(\.id))
             // 기존 가구 위에 얹힌 가구: 기존 가구 높이는 절대 좌표라 새 바닥에서 다시 잰다 (뷰어는 가구를 바닥 차이만큼만 옮겼다)
+            // (천장에 맞춰 깎지 않는다: 깎으면 받침 위가 아니게 되어 settleOrphans 가 바닥으로 떨어뜨린다. 천장을 넘는 것은 아래에서 띄운다)
             for i in placed.indices {
                 guard let s = placed[i].supportedBy, !ids.contains(s),
                       let o = r.objects.first(where: { $0.objectId == s }) else { continue }
-                setElevation(i, o.position.y + o.dimensions.height / 2 - r.floorY, supportedBy: s)
+                setElevation(i, o.position.y + o.dimensions.height / 2 - r.floorY, supportedBy: s, clampToCeiling: false)
             }
-            for i in placed.indices where !(placed[i].supportedBy.map({ ids.contains($0) }) ?? false) {
-                setElevation(i, placed[i].elevation, supportedBy: placed[i].supportedBy)
+            // 띄운 가구 · 바닥 가구(받침 없음)는 위에 얹힌 것까지 천장 아래로 함께 내린다
+            for i in placed.indices where placed[i].supportedBy == nil {
+                setElevation(i, placed[i].elevation, supportedBy: nil)
             }
             // 천장을 모를 때 쌓은 것이 바닥부터 쌓아도 천장을 넘으면: 넘는 가구는 천장 아래로 내려 띄운 것으로 (낮은 것부터)
             for id in placed.sorted(by: { $0.elevation < $1.elevation }).map(\.id) {
@@ -562,7 +581,7 @@ final class SpaceViewerModel: ObservableObject {
         let cur = placed[i].elevation
         let v = min(max(0, ((cur + delta) / step).rounded() * step), stackCeiling(i))
         let on = stackLevels(i)
-            .filter { abs($0.elevation - v) < step / 2 - 1e-9 && abs($0.elevation - cur) > 0.005 }
+            .filter { abs($0.elevation - v) <= step / 2 + 1e-6 && abs($0.elevation - cur) > 0.005 }
             .min { abs($0.elevation - v) < abs($1.elevation - v) }
         setElevation(i, on?.elevation ?? v, supportedBy: on?.id)
         recheckAll()
@@ -613,6 +632,10 @@ final class SpaceViewerModel: ObservableObject {
     /// 바닥의 의자를 책상 밑으로 끌어도 책상 위로 올라가지 않는다 (올리기는 얹기 버튼). 띄워 둔 가구(벽 선반)는 그대로
     private func settleIfResting(_ i: Int) {
         guard placed[i].supportedBy != nil || placed[i].elevation < 0.005 else { return }
+        // 저장된 배치를 되살리는 중(가구가 하나씩 돌아오는 중)에 받침이 아직 안 돌아왔으면 그대로 둔다:
+        // 끝날 때의 settleOrphans 가 본다 (안 그러면 먼저 돌아온 위 가구를 만지기만 해도 영영 떨어진다)
+        if restorePending || pendingCarry != nil, let s = placed[i].supportedBy,
+           !placed.contains(where: { $0.id == s }), !(room?.objects.contains { $0.objectId == s } ?? false) { return }
         let bottom = placed[i].elevation
         let on = stackLevels(i, clearance: false).last { $0.elevation <= bottom + 0.01 }
         setElevation(i, on?.elevation ?? 0, supportedBy: on?.id)
@@ -626,8 +649,9 @@ final class SpaceViewerModel: ObservableObject {
     var canLowerSelected: Bool { selected.map { $0.elevation > 0.001 } ?? false }
 
     /// 가구 i 의 높이를 바꾸고(위에 얹힌 가구도 같이), 무엇에 얹혔는지 적는다 (바닥이면 nil). recheckAll 은 부르는 쪽이
-    private func setElevation(_ i: Int, _ value: Double, supportedBy: String?) {
-        let v = min(max(0, value), stackCeiling(i))
+    /// clampToCeiling false: 천장 검사 없이 (.bounds 에서 다시 잰 받침 높이로 옮길 때. 천장을 넘는 것은 그다음에 띄운다)
+    private func setElevation(_ i: Int, _ value: Double, supportedBy: String?, clampToCeiling: Bool = true) {
+        let v = clampToCeiling ? min(max(0, value), stackCeiling(i)) : max(0, value)
         placed[i].supportedBy = v < 0.005 ? nil : supportedBy
         guard abs(v - placed[i].elevation) > 0.0001 else { return }
         let old = placed[i]
