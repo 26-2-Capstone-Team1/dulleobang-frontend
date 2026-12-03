@@ -128,6 +128,9 @@ final class SpaceViewerModel: ObservableObject {
     /// 입주 상태를 만들 때 서버에 그대로 돌려보내는 기준 버전 (그 사이 바뀌면 409)
     private(set) var spaceVersion: Int?
     private(set) var objectsVersion: Int?
+    /// 서버에서 마지막으로 받은 공간 버전 (장면을 못 열었어도). 화면이 "입주 예상 보기" 대상을 고를 때 쓴다 —
+    /// spaceVersion 은 화면에 연 장면의 것이라 다시 촬영된 뒤 새 장면을 못 열면 옛 버전으로 남는다
+    @Published private(set) var latestSpaceVersion: Int?
     /// 지금 화면에서 빠져 있는 가구 (입주 예상 상태일 때)
     private var removedIds: [String] = []
     /// ‘가구 빼 보기’에서 고른 가구 (서버에 만들기 전 미리보기). 창을 닫아도 3D 와 충돌 판정에서 계속 빼 두고,
@@ -220,12 +223,13 @@ final class SpaceViewerModel: ObservableObject {
         do {
             let space = try await ListingAPI.space(listingId)
             if isStale() { return .stale }
-            if !hasScene { spaceVersion = space.spaceVersion }    // 첫 장면을 못 열어도 입주 예상 목록은 이 버전으로 고른다
+            latestSpaceVersion = space.spaceVersion     // 장면을 못 열어도 입주 예상 목록은 이 버전으로 고른다 (unavailableRoomStateId 보다 먼저)
             var room = Room(space: space)
             // 방 메시는 폰용 KTX2 판 → 대체판(48 MB) 순서로 열어 본다 (AI 팀 11.20). 모두 못 열면 점구름
             var meshes = space.phoneMeshCandidates, splat = space.threeDgsUri, points = space.pointsUri
             var removed: [String] = []
             var roomStateFiles: Set<String> = []     // 서버가 이 입주 상태를 위해 가구를 빼고 새로 만든 장면 · 점 파일
+            var fellBackToCurrent = false
             if case .movein(let rsId) = stateKind {
                 let rs = await readyRoomState(rsId, currentSpaceVersion: space.spaceVersion)
                 if isStale() { return .stale }
@@ -241,7 +245,7 @@ final class SpaceViewerModel: ObservableObject {
                         roomStateFiles.insert(p)
                     }
                 } else {
-                    stateKind = .current            // 못 만들었거나 볼 수 없는 입주 상태 → 현재 모습으로 연다
+                    fellBackToCurrent = true        // 못 만들었거나 볼 수 없는 입주 상태 → 현재 모습으로 연다 (장면을 보낼 때 바꾼다)
                     unavailableRoomStateId = rsId
                 }
             }
@@ -294,6 +298,7 @@ final class SpaceViewerModel: ObservableObject {
             if newerObjects { room.objects = objs.filter { o in room.objects.contains { $0.objectId == o.objectId } } }
             spaceVersion = space.spaceVersion
             if !newerObjects { objectsVersion = space.objectsVersion }
+            if fellBackToCurrent { stateKind = .current }
             openedMesh = mesh
             nextMesh = next
             hasPointsFallback = hasPoints
@@ -410,6 +415,10 @@ final class SpaceViewerModel: ObservableObject {
         case .progress(let v): progress = v
         case .error(let m): error = m; loading = nil
         case .meshFailed(let m):
+            // 뷰어가 이 메시를 못 열었다: 화면에 쓸 장면이 없다 (.crashed 와 같이, 다시 열기가 실패해도 빈 뷰어에 가구를 되살리지 않게)
+            hasScene = false
+            sceneSentGeneration = -1
+            failedGeneration = loadGeneration
             if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
                 failedMeshes.insert(cur)
                 toast = nextMesh != nil ? "방 메시를 열지 못해 다른 파일로 다시 엽니다" : "방 메시를 열지 못해 점구름으로 엽니다"
@@ -511,7 +520,11 @@ final class SpaceViewerModel: ObservableObject {
     // MARK: - 가구 배치
 
     func addFurniture(_ f: Furniture) async {
-        while room == nil && error == nil { try? await Task.sleep(for: .milliseconds(200)) }   // 공간 로딩 대기
+        // 공간 로딩 대기. 장면을 다시 여는 중이면 새 방이 정해질 때까지 (나가는 방의 벽 · 가구로 빈자리를 찾지 않게)
+        while (room == nil || (sceneSentGeneration != loadGeneration && failedGeneration != loadGeneration)) && error == nil {
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         guard let room else { return }
         guard let dims = f.dimensions, f.modelUri != nil else { error = "\(f.label) 의 3D 모델이 아직 준비되지 않았습니다"; return }
         guard !placed.contains(where: { $0.id == f.id }) else { toast = "이미 배치한 가구입니다"; return }
@@ -551,12 +564,19 @@ final class SpaceViewerModel: ObservableObject {
             if let s = supportedBy, elevation >= 0.005, let r = room, !r.hasGeometry, boundsAdopted,
                let o = r.objects.first(where: { $0.objectId == s }) {
                 want = o.position.y + o.dimensions.height / 2 - r.floorY
+            } else if let s = supportedBy, elevation >= 0.005, let r = room,
+                      let j = placed.firstIndex(where: { $0.id == s }) {
+                // 이미 놓인 가구 위: 그 가구의 지금 윗면 (그 가구가 다시 재어져 올라갔으면 같이)
+                want = placed[j].yRange(floorY: r.floorY).upperBound - r.floorY
             }
             let lift = supportedBy != nil && want >= 0.005 ? max(0, want) : clampElevation(want, dims: dims)
             let on = lift < 0.005 ? nil : supportedBy
             placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: lift, supportedBy: on))
             viewer.call("addFurniture", FurniturePayload(id: f.id, url: url, dims: dims, x: x, z: z, yaw: yaw,
                                                          elevation: lift, label: f.label, kind: f.category))
+            // 먼저 돌아와 이 가구 위에 얹힌 가구는 이 가구가 다시 잰 높이만큼 같이 (저장 높이 그대로면 받침 속 · 위에 뜬다)
+            carryDependents(of: PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: elevation, supportedBy: supportedBy),
+                            to: placed[placed.count - 1])
             recheckAll()
         } catch {
             self.error = "가구 모델을 내려받지 못했습니다: \(error.userMessage)"
@@ -586,11 +606,14 @@ final class SpaceViewerModel: ObservableObject {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
         let step = Self.elevationStep
         let cur = placed[i].elevation
-        let v = min(max(0, ((cur + delta) / step).rounded() * step), stackCeiling(i))
-        let on = stackLevels(i)
+        // 내릴 때는 천장 제한이 지금 높이보다 아래로 끌어내리지 않는다 (천장에 걸린 채 받침 위에 있던 가구가 한 번에 받침 속으로)
+        let down = delta < 0
+        let cap = down ? max(stackCeiling(i), cur) : stackCeiling(i)
+        let v = min(max(0, ((cur + delta) / step).rounded() * step), cap)
+        let on = stackLevels(i, ceiling: !down)
             .filter { abs($0.elevation - v) <= step / 2 + 1e-6 && abs($0.elevation - cur) > 0.005 }
             .min { abs($0.elevation - v) < abs($1.elevation - v) }
-        setElevation(i, on?.elevation ?? v, supportedBy: on?.id)
+        setElevation(i, on?.elevation ?? v, supportedBy: on?.id, clampToCeiling: !down)
         recheckAll()
     }
 
@@ -843,6 +866,7 @@ final class SpaceViewerModel: ObservableObject {
     func refreshSpaceInfo() async {
         do {
             let space = try await ListingAPI.space(listingId)
+            latestSpaceVersion = space.spaceVersion
             if let old = spaceVersion, let new = space.spaceVersion, old != new {
                 // 그 사이 다시 촬영됨: 벽 · 씬부터 바뀌었으니 현재 모습으로 전부 다시 연다
                 let before = (kind: stateKind, preview: previewRemovedIds)
@@ -854,6 +878,7 @@ final class SpaceViewerModel: ObservableObject {
                 })
                 return
             }
+            latestSpaceVersion = space.spaceVersion
             spaceVersion = space.spaceVersion
             objectsVersion = space.objectsVersion
             objects = space.objects
