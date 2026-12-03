@@ -393,6 +393,11 @@ final class SpaceViewerModel: ObservableObject {
             // 뷰어가 메모리 부족 등으로 죽었다가 다시 떴다 (화면은 비어 있음).
             // 메시였으면 다음 판(폰용 KTX2 → 48 MB 대체판) → 점구름 순서로, 아니면 같은 장면으로 한 번 더 연다
             crashCount += 1
+            // 화면의 장면은 없어졌다: 다시 열기가 실패해도 '앞 장면이 남아 있다'고 보고 빈 뷰어에 가구를 되살리지 않게.
+            // 장면을 기다리던 가구 추가(add)도 죽은 장면에 넣지 않고 끝낸다
+            hasScene = false
+            sceneSentGeneration = -1
+            failedGeneration = loadGeneration
             if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
                 failedMeshes.insert(cur)
                 toast = nextMesh != nil ? "방 메시가 이 기기에서 너무 커서 다른 파일로 다시 엽니다"
