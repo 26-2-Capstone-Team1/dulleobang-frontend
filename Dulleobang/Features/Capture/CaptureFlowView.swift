@@ -185,7 +185,7 @@ struct CaptureFlowView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.stats.furnitureTip)
     }
 
-    /// 촬영 중 사진 수. 가구는 서버 한도(300장)를 넘으면 '312→300장' — 끝낼 때 고르게 솎아 300장만 보낸다
+    /// 촬영 중 사진 수. 가구는 서버 한도(300장)를 넘으면 '312장 중 300장'. 끝낼 때 고르게 솎아 300장만 보낸다
     nonisolated static func keptText(_ kept: Int, kind: CaptureKind) -> String {
         let cap = AppConfig.shared.furnitureMaxFrames
         return kind == .furniture && kept > cap ? "\(kept)장 중 \(cap)장" : "\(kept)장"
