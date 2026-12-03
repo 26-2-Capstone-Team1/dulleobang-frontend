@@ -132,7 +132,7 @@ struct SpaceViewerView: View {
             }
             if myRoomStateId == nil {           // 전에 만들어 둔 내 입주 상태가 있으면 "입주 예상 보기"로 바로 갈 수 있게
                 myRoomStateId = await RoomStateAPI.latestReady(listingId: model.listingId,
-                                                               spaceVersion: model.spaceVersion)?.roomStateId
+                                                               spaceVersion: model.latestSpaceVersion ?? model.spaceVersion)?.roomStateId
             }
             if route.openRemoval && canRemoveAny && !showFurniturePicker { showRemoval = true }
         }
@@ -144,7 +144,7 @@ struct SpaceViewerView: View {
             myRoomStateId = nil
             Task {
                 myRoomStateId = await RoomStateAPI.latestReady(listingId: model.listingId,
-                                                               spaceVersion: model.spaceVersion)?.roomStateId
+                                                               spaceVersion: model.latestSpaceVersion ?? model.spaceVersion)?.roomStateId
             }
         }
         .sheet(isPresented: $showFurniturePicker) {
@@ -234,7 +234,7 @@ struct SpaceViewerView: View {
                 tool("치수", icon: "ruler", on: model.overlay) { model.overlay.toggle() }
                 tool("가구 빼기", icon: "sparkles", enabled: canRemoveAny && model.loading == nil) { showRemoval = true }
                 tool("내 가구", icon: "sofa") { showFurniturePicker = true }
-                tool("저장", icon: "square.and.arrow.down", enabled: !model.placed.isEmpty) { Task { await model.save() } }
+                tool("저장", icon: "square.and.arrow.down", enabled: !model.placed.isEmpty && !model.restorePending) { Task { await model.save() } }
                 if isBroker && !model.objects.isEmpty {
                     tool("가구 구분", icon: "tag") { showOwnership = true }
                 }
@@ -356,22 +356,44 @@ struct SpaceViewerView: View {
     // MARK: - 카드
 
     private func selectedCard(_ item: PlacedItem) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: item.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                .foregroundStyle(item.ok ? Color.green : Color.red)
-                .font(.title2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.furniture.label).font(.subheadline.weight(.semibold))
-                Text(model.describe(item)).font(.caption).foregroundStyle(item.ok ? Color.green : Color.red)
-                Text(Fmt.dims(item.dims) + " · 끌어서 옮기기").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: item.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                    .foregroundStyle(item.ok ? Color.green : Color.red)
+                    .font(.title2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.furniture.label).font(.subheadline.weight(.semibold))
+                    Text(model.describe(item)).font(.caption).foregroundStyle(item.ok ? Color.green : Color.red)
+                    Text(Fmt.dims(item.dims) + " · 끌어서 옮기기").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { model.rotateSelected(by: -15) } label: { Image(systemName: "rotate.left") }
+                    .accessibilityLabel("왼쪽으로 15° 회전")
+                Button { model.rotateSelected(by: 15) } label: { Image(systemName: "rotate.right") }
+                    .accessibilityLabel("오른쪽으로 15° 회전")
+                Button(role: .destructive) { model.removeSelected() } label: { Image(systemName: "trash") }
+                    .accessibilityLabel("빼기")
             }
-            Spacer()
-            Button { model.rotateSelected(by: -15) } label: { Image(systemName: "rotate.left") }
-                .accessibilityLabel("왼쪽으로 15° 회전")
-            Button { model.rotateSelected(by: 15) } label: { Image(systemName: "rotate.right") }
-                .accessibilityLabel("오른쪽으로 15° 회전")
-            Button(role: .destructive) { model.removeSelected() } label: { Image(systemName: "trash") }
-                .accessibilityLabel("빼기")
+            // 높이(y축): 벽 선반 · 책상 위 스탠드처럼 띄워 놓기. 5 cm씩, 바닥 아래 · 천장 위로는 못 간다
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.up.and.down").foregroundStyle(.secondary)
+                Text(item.elevation < 0.005 ? "바닥에 놓음" : "바닥에서 \(Int((item.elevation * 100).rounded()))cm 띄움")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button { model.dropSelectedToFloor() } label: { Image(systemName: "arrow.down.to.line") }
+                    .disabled(!model.canLowerSelected)
+                    .accessibilityLabel("바닥에 내려놓기")
+                Button { model.raiseSelected(by: -SpaceViewerModel.elevationStep) } label: { Image(systemName: "chevron.down") }
+                    .disabled(!model.canLowerSelected)
+                    .accessibilityLabel("5cm 내리기")
+                Button { model.raiseSelected(by: SpaceViewerModel.elevationStep) } label: { Image(systemName: "chevron.up") }
+                    .disabled(!model.canRaiseSelected)
+                    .accessibilityLabel("5cm 올리기")
+                Button { model.stackSelected() } label: { Image(systemName: "square.stack.3d.up") }
+                    .disabled(!model.canStackSelected)
+                    .accessibilityLabel("아래 가구 위에 얹기")
+            }
         }
         .buttonStyle(.bordered)
         .padding(12)
