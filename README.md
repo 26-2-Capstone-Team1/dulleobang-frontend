@@ -497,7 +497,7 @@ s = 256 / pose["width"]; fx, fy, cx, cy = (pose["K"][k] * s for k in ("fx", "fy"
   "dimensions": {"width": …, "height": …, "depth": …}, "thumbnail": AssetRef, "sourceUrl": "https://…",
   "model": { … } }                          // 상세(GET /catalog/furniture/{catalogId})에만
 
-// Placement — position = 가구 바닥 중심(y = floorHeight)
+// Placement — position = 가구 밑면 중심(y = floorHeight + 띄운 높이. 바닥에 놓은 가구 · 예전 저장은 y = floorHeight)
 { "furnitureId": "f7", "position": {x,y,z}, "rotation": {"yaw": 90}, "isPlaceable": true,
   "collisions": [ { "with": "w2", "type": "wall", "overlap": 0.03 } ] }
 ```
@@ -565,7 +565,7 @@ SDK 연결은 `App/Session.swift` 의 `SocialLogin` 한 곳입니다(2026-11-19 
 - **충돌 판정은 Swift(`CollisionChecker`)가 합니다.** JS 는 드래그 중 위치를 보내고 결과 색(초록/빨강)만 칠합니다 → 규칙이 한 곳에만 있고 XCTest 로 검증됩니다.
 - **가구 높이(y축, 12.03)**: 고른 가구 카드의 ↑ ↓(5 cm씩) · 바닥으로 버튼으로 띄워 놓을 수 있습니다(벽 선반 · 책상 위 스탠드). 바닥 아래 · 천장 위로는 못 가고,
   끌어서 옮겨도 높이는 그대로입니다. 띄운 가구는 바닥에 옅은 발자국과 바닥까지 세로선을 그립니다. 충돌은 **높이가 겹치는 것끼리만**(가구끼리 · 기존 가구 · 문 · 창,
-  벽 · 방 경계는 항상) 판정하므로 책상 위로 띄운 선반은 책상과 부딪히지 않습니다. 저장하는 `Placement.position.y` 는 가구 밑면 높이(바닥 + 띄운 높이, 예전 저장은 바닥 = 0 cm).
+  벽 · 방 경계는 항상) 판정하므로 책상 위로 띄운 선반은 책상과 부딪히지 않습니다. 저장하는 `Placement.position.y` 는 가구 밑면 높이 = 서버의 바닥 높이(`floorHeight`, 없으면 0) + 띄운 높이(예전 저장 · 바닥보다 낮은 값은 바닥). 뷰어가 방 메시에서 잡은 바닥(방 구조가 없는 매물)은 장면마다 늦게 오거나 달라질 수 있어 기준으로 쓰지 않습니다. 띄운 가구 밑 바닥 표시는 탭이 닿지 않고, 1인칭에서 가구 높이 가까이를 볼 때는 바닥 면으로 끌며, 끌어도 방 범위 밖으로 나가지 않습니다.
   `setFurnitureTransform(id, x, z, yaw, elevation?)` · `addFurniture({…, elevation})` 의 `elevation` 은 바닥에서 밑면까지(m). AI 쪽 `collision.json` 9절(`vertical.z_range` · `supports`)을 쓰면 가구별 허용 높이 · 올려 놓을 윗면으로 바로 이어집니다.
 - **1인칭 자유 이동 (앱 제안 11.20, `viewer.js` camera modes)**:
   - 자유도: 바닥과 나란히만 걷고 벽에서 0.25 m 안으로는 못 들어감(벽 쪽 성분만 빼서 벽을 따라 미끄러짐). 가구는 막지 않음(가구 사이로 지나다님).
