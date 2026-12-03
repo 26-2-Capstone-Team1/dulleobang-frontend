@@ -26,6 +26,8 @@ struct PlacedItem: Identifiable {
     var yaw: Double
     /// 바닥에서 가구 밑면까지의 높이(m). 0 = 바닥에 놓임. 벽 선반 · 책상 위 스탠드처럼 띄워 놓을 때 (높이 축, 12.03)
     var elevation: Double = 0
+    /// 이 가구를 받친 가구(내가 놓은 가구 · 기존 가구)의 id. nil = 바닥에 있거나 띄워 둔 것 (AI 팀 요청 9, 12.03)
+    var supportedBy: String? = nil
     var collisions: [CollisionInfo] = []
 
     var id: String { furniture.furnitureId }
@@ -311,7 +313,7 @@ final class SpaceViewerModel: ObservableObject {
             if let carried {
                 for p in carried {
                     if isStale() { return }
-                    await add(p.furniture, x: p.x, z: p.z, yaw: p.yaw, elevation: p.elevation)
+                    await add(p.furniture, x: p.x, z: p.z, yaw: p.yaw, elevation: p.elevation, supportedBy: p.supportedBy)
                 }
             }
             if isStale() { return }
@@ -350,7 +352,9 @@ final class SpaceViewerModel: ObservableObject {
             guard let f = try? await FurnitureAPI.get(p.furnitureId) else { restoreHandled.insert(p.furnitureId); continue }
             if isStale() { return }
             // position.y 는 가구 밑면 높이 = 기준 바닥(baseFloorY) + 띄운 높이. 예전 저장(바닥 높이)은 0 이하 → 바닥
-            await add(f, x: p.position.x, z: p.position.z, yaw: p.rotation.yaw, elevation: max(0, p.position.y - baseFloorY))
+            let lift = max(0, p.position.y - baseFloorY)
+            await add(f, x: p.position.x, z: p.position.z, yaw: p.rotation.yaw, elevation: lift,
+                      supportedBy: lift < 0.005 ? nil : p.supportedBy)
             if placed.contains(where: { $0.id == p.furnitureId }) { restoreHandled.insert(p.furnitureId) }
         }
         if isStale() { return }
@@ -434,11 +438,14 @@ final class SpaceViewerModel: ObservableObject {
                 }
             }
             recheckAll()
-        case .transform(let id, let x, let z, let yaw, _):
+        case .transform(let id, let x, let z, let yaw, let final):
             guard let i = placed.firstIndex(where: { $0.id == id }) else { return }
+            let old = placed[i]
             placed[i].x = x
             placed[i].z = z
             placed[i].yaw = Self.normalize(yaw)
+            carryDependents(of: old, to: placed[i])     // 위에 얹힌 가구도 같이 끌린다
+            if final { settleIfResting(i) }             // 놓으면 중력: 받쳐 줄 윗면이 없으면 떨어진다
             recheckAll()
         }
     }
@@ -481,7 +488,7 @@ final class SpaceViewerModel: ObservableObject {
         }
     }
 
-    private func add(_ f: Furniture, x: Double, z: Double, yaw: Double, elevation: Double = 0) async {
+    private func add(_ f: Furniture, x: Double, z: Double, yaw: Double, elevation: Double = 0, supportedBy: String? = nil) async {
         guard let uri = f.modelUri, let dims = f.dimensions else { return }
         do {
             let url: String
@@ -500,7 +507,7 @@ final class SpaceViewerModel: ObservableObject {
             guard !placed.contains(where: { $0.id == f.id }) else { return }
             names[f.id] = f.label
             let lift = clampElevation(elevation, dims: dims)
-            placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: lift))
+            placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: lift, supportedBy: lift < 0.005 ? nil : supportedBy))
             viewer.call("addFurniture", FurniturePayload(id: f.id, url: url, dims: dims, x: x, z: z, yaw: yaw,
                                                          elevation: lift, label: f.label, kind: f.category))
             recheckAll()
@@ -512,27 +519,35 @@ final class SpaceViewerModel: ObservableObject {
     func rotateSelected(by delta: Double) {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
         let step = AppConfig.shared.snapYawDeg
+        let old = placed[i]
         placed[i].yaw = Self.normalize(((placed[i].yaw + delta) / step).rounded() * step)
-        viewer.call("setFurnitureTransform", id, placed[i].x, placed[i].z, placed[i].yaw, placed[i].elevation)
+        send(i)
+        carryDependents(of: old, to: placed[i])
+        settleIfResting(i)
         recheckAll()
     }
 
-    // MARK: - 높이 (y축)
+    // MARK: - 높이 (y축) · 얹기 · 중력
 
     /// 높이 버튼 한 번에 움직이는 양 (m)
     static let elevationStep = 0.05
 
-    /// 고른 가구를 위아래로 (delta m, + 가 위). 바닥 아래로 · 천장 위로는 못 간다. 5 cm 눈금에 맞춘다
+    /// 고른 가구를 위아래로 (delta m, + 가 위). 바닥 아래로 · 천장 위로는 못 간다. 5 cm 눈금에 맞춘다.
+    /// 아래 가구 윗면 높이에 닿으면 그 가구에 얹힌 것으로 본다 (아니면 띄운 것: 벽 선반처럼 끌어도 그 높이)
     func raiseSelected(by delta: Double) {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
         let step = Self.elevationStep
-        setElevation(i, ((placed[i].elevation + delta) / step).rounded() * step)
+        let v = clampElevation(((placed[i].elevation + delta) / step).rounded() * step, dims: placed[i].dims)
+        let on = stackLevels(i).first { abs($0.elevation - v) < 0.005 }
+        setElevation(i, on?.elevation ?? v, supportedBy: on?.id)
+        recheckAll()
     }
 
     /// 고른 가구를 바닥에 내려놓는다
     func dropSelectedToFloor() {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
-        setElevation(i, 0)
+        setElevation(i, 0, supportedBy: nil)
+        recheckAll()
     }
 
     /// 고른 가구를 그 아래에 있는 가구 윗면에 얹는다 (책상 위 스탠드). 윗면이 여럿이면(선반 위 · 책상 위)
@@ -540,40 +555,90 @@ final class SpaceViewerModel: ObservableObject {
     func stackSelected() {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
         let levels = stackLevels(i)
-        guard let next = levels.first(where: { $0 > placed[i].elevation + 0.005 }) ?? levels.first else { return }
-        setElevation(i, next)
+        guard let next = levels.first(where: { $0.elevation > placed[i].elevation + 0.005 }) ?? levels.first else { return }
+        setElevation(i, next.elevation, supportedBy: next.id)
+        recheckAll()
     }
 
     /// 얹을 곳이 있고, 지금 그 자리 하나에만 있는 게 아닐 때
     var canStackSelected: Bool {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return false }
         let levels = stackLevels(i)
-        return !(levels.isEmpty || (levels.count == 1 && abs(levels[0] - placed[i].elevation) < 0.005))
+        return !(levels.isEmpty || (levels.count == 1 && abs(levels[0].elevation - placed[i].elevation) < 0.005))
     }
 
-    /// 가구 i 를 얹을 수 있는 높이들 (바닥에서 밑면까지, m). 천장에 닿지 않는 것만
-    private func stackLevels(_ i: Int) -> [Double] {
+    /// 가구 i 를 얹을 수 있는 윗면들 (높이 = 바닥에서 밑면까지, m). 천장에 닿지 않는 것만.
+    /// 가구 i 와 그 위에 얹힌 가구들은 윗면 · 걸림 후보에서 뺀다 (함께 움직이므로)
+    private func stackLevels(_ i: Int) -> [(elevation: Double, id: String)] {
         guard let room else { return [] }
-        let others = placed.indices.filter { $0 != i }.map { (id: placed[$0].id, rect: placed[$0].rect) }
-        let othersY = Dictionary(placed.indices.filter { $0 != i }
-                                    .map { (placed[$0].id, placed[$0].yRange(floorY: room.floorY)) },
+        let skip = Set(dependents(of: placed[i].id)).union([i])
+        let rest = placed.indices.filter { !skip.contains($0) }
+        let others = rest.map { (id: placed[$0].id, rect: placed[$0].rect) }
+        let othersY = Dictionary(rest.map { (placed[$0].id, placed[$0].yRange(floorY: room.floorY)) },
                                  uniquingKeysWith: { a, _ in a })
         let top = maxElevation(placed[i].dims)
-        return CollisionChecker.supportTops(placed[i].rect, room: room, others: others, othersY: othersY)
-            .map { $0 - room.floorY }
-            .filter { $0 > 0.005 && $0 <= top + 0.0001 }
+        return CollisionChecker.supports(placed[i].rect, height: placed[i].dims.height, room: room, others: others, othersY: othersY)
+            .map { (elevation: $0.top - room.floorY, id: $0.id) }
+            .filter { $0.elevation > 0.005 && $0.elevation <= top + 0.0001 }
+    }
+
+    /// 중력 (AI 팀 요청 9): 얹혀 있던(또는 바닥에 있던) 가구를 끌어 놓거나 돌리면, 지금 밑면 높이 아래에서 받쳐 줄
+    /// 가장 높은 윗면(바닥 넓이 80 % 이상 · 위로 가구 높이만큼 빈 곳)에 내려앉고, 없으면 바닥에. 아래로만 떨어진다:
+    /// 바닥의 의자를 책상 밑으로 끌어도 책상 위로 올라가지 않는다 (올리기는 얹기 버튼). 띄워 둔 가구(벽 선반)는 그대로
+    private func settleIfResting(_ i: Int) {
+        guard placed[i].supportedBy != nil || placed[i].elevation < 0.005 else { return }
+        let bottom = placed[i].elevation
+        let on = stackLevels(i).last { $0.elevation <= bottom + 0.01 }
+        setElevation(i, on?.elevation ?? 0, supportedBy: on?.id)
     }
 
     /// 고른 가구를 더 올릴 수 있는가 (천장 아래) · 내릴 수 있는가 (바닥 위)
     var canRaiseSelected: Bool { selected.map { $0.elevation < maxElevation($0.dims) - 0.001 } ?? false }
     var canLowerSelected: Bool { selected.map { $0.elevation > 0.001 } ?? false }
 
-    private func setElevation(_ i: Int, _ value: Double) {
+    /// 가구 i 의 높이를 바꾸고(위에 얹힌 가구도 같이), 무엇에 얹혔는지 적는다 (바닥이면 nil). recheckAll 은 부르는 쪽이
+    private func setElevation(_ i: Int, _ value: Double, supportedBy: String?) {
         let v = clampElevation(value, dims: placed[i].dims)
+        placed[i].supportedBy = v < 0.005 ? nil : supportedBy
         guard abs(v - placed[i].elevation) > 0.0001 else { return }
+        let old = placed[i]
         placed[i].elevation = v
-        viewer.call("setFurnitureTransform", placed[i].id, placed[i].x, placed[i].z, placed[i].yaw, v)
-        recheckAll()
+        send(i)
+        carryDependents(of: old, to: placed[i])
+    }
+
+    /// 가구 id 위에 얹힌 가구들 (위의 위까지, 자기 자신은 빼고)
+    private func dependents(of id: String) -> [Int] {
+        var found: [Int] = [], seen: Set<String> = [id], queue = [id]
+        while let cur = queue.popLast() {
+            for j in placed.indices where placed[j].supportedBy == cur && !seen.contains(placed[j].id) {
+                seen.insert(placed[j].id)
+                found.append(j)
+                queue.append(placed[j].id)
+            }
+        }
+        return found
+    }
+
+    /// 받친 가구가 old → new 로 옮겨지면(끌기 · 돌리기 · 높이) 그 위에 얹힌 가구들도 같이: 받친 가구 가운데를 축으로
+    /// 같은 만큼 돌리고 옮기고, 같은 만큼 올리거나 내린다
+    private func carryDependents(of old: PlacedItem, to new: PlacedItem) {
+        let dYaw = new.yaw - old.yaw, dy = new.elevation - old.elevation
+        guard abs(new.x - old.x) > 1e-6 || abs(new.z - old.z) > 1e-6 || abs(dYaw) > 1e-6 || abs(dy) > 1e-6 else { return }
+        let r = dYaw * .pi / 180, c = cos(r), s = sin(r)
+        for j in dependents(of: new.id) {
+            // Rect2D 와 같은 돌림 (로컬 x 축 = (cos, -sin)): (dx, dz) → (dx c + dz s, -dx s + dz c)
+            let dx = placed[j].x - old.x, dz = placed[j].z - old.z
+            placed[j].x = new.x + dx * c + dz * s
+            placed[j].z = new.z - dx * s + dz * c
+            placed[j].yaw = Self.normalize(placed[j].yaw + dYaw)
+            placed[j].elevation = max(0, placed[j].elevation + dy)
+            send(j)
+        }
+    }
+
+    private func send(_ i: Int) {
+        viewer.call("setFurnitureTransform", placed[i].id, placed[i].x, placed[i].z, placed[i].yaw, placed[i].elevation)
     }
 
     /// 띄울 수 있는 가장 높은 곳: 천장 − 가구 높이 (방 높이를 모르면 2.4 m 천장)
@@ -588,11 +653,13 @@ final class SpaceViewerModel: ObservableObject {
         return min(max(0, v), maxElevation(dims))
     }
 
+    /// 고른 가구를 뺀다. 그 위에 얹혀 있던 가구는 아래로 떨어진다 (다른 윗면이나 바닥으로)
     func removeSelected() {
         guard let id = selectedId else { return }
         placed.removeAll { $0.id == id }
         viewer.call("removeFurniture", id)
         selectedId = nil
+        for k in placed.indices where placed[k].supportedBy == id { settleIfResting(k) }
         recheckAll()
     }
 
@@ -604,7 +671,7 @@ final class SpaceViewerModel: ObservableObject {
         let y = baseFloorY
         let list = placed.map {                     // position.y = 가구 밑면 높이 (기준 바닥 + 띄운 높이)
             Placement(furnitureId: $0.id, position: Vec3(x: $0.x, y: y + $0.elevation, z: $0.z), rotation: Rotation(yaw: $0.yaw),
-                      isPlaceable: $0.ok, collisions: $0.collisions)
+                      isPlaceable: $0.ok, collisions: $0.collisions, supportedBy: $0.supportedBy)
         }
         do {
             _ = try await ListingAPI.savePlacements(listingId, list, overwrite: overwrite)

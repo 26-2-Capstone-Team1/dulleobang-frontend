@@ -109,32 +109,83 @@ enum CollisionChecker {
         room.isMoveIn || !obj.canRemove
     }
 
-    /// 이 가구를 얹을 수 있는 윗면들의 높이(방 좌표 y, 낮은 것부터, 1 cm 안쪽은 하나로).
-    /// 가구 가운데가 그 물건의 윗면 위에 있고, 윗면이 가구 바닥 넓이의 절반 이상인 것만 (책상 위 스탠드, 서랍장 위 상자).
-    /// 자리를 차지하는 기존 가구(blocks)와 내가 배치한 다른 가구(others · othersY 의 윗끝)를 본다
-    static func supportTops(_ f: Rect2D, room: Room,
-                            others: [(id: String, rect: Rect2D)] = [],
-                            othersY: [String: ClosedRange<Double>] = [:]) -> [Double] {
-        var tops: [Double] = []
-        func consider(_ r: Rect2D, _ top: Double) {
-            if contains(r, x: f.cx, z: f.cz) && r.area >= 0.5 * f.area { tops.append(top) }
-        }
+    /// 가구를 얹을 수 있는 윗면 하나: 높이(방 좌표 y)와 그 윗면을 가진 가구 · 기존 가구의 id
+    struct Support: Equatable {
+        let top: Double
+        let id: String
+    }
+
+    /// 이 가구(바닥 사각형 f, 높이 height)를 얹을 수 있는 윗면들 (낮은 것부터, 1 cm 안쪽은 아래 것 하나로).
+    /// 가구 바닥 넓이의 80 % 이상이 그 윗면 위에 있고, 그 위로 가구 높이만큼 다른 것이 없을 때 (AI 팀 요청 9, 12.03).
+    /// 윗면 후보: 자리를 차지하는 기존 가구(blocks)와 내가 배치한 다른 가구(others, 높이는 othersY — 높이를 모르는 가구는 빼고).
+    /// 천장은 보지 않는다 (부르는 쪽이 띄울 수 있는 높이로 거른다)
+    static func supports(_ f: Rect2D, height: Double, room: Room,
+                         others: [(id: String, rect: Rect2D)] = [],
+                         othersY: [String: ClosedRange<Double>] = [:]) -> [Support] {
+        var cands: [(id: String, rect: Rect2D, bottom: Double, top: Double)] = []
         for obj in room.objects where blocks(obj, in: room) {
-            consider(.obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions), obj.position.y + obj.dimensions.height / 2)
+            let h = obj.dimensions.height / 2
+            cands.append((id: obj.objectId, rect: Rect2D.obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions),
+                          bottom: obj.position.y - h, top: obj.position.y + h))
         }
         for o in others {
-            if let y = othersY[o.id] { consider(o.rect, y.upperBound) }
+            if let y = othersY[o.id] { cands.append((id: o.id, rect: o.rect, bottom: y.lowerBound, top: y.upperBound)) }
         }
-        var out: [Double] = []
-        for t in tops.sorted() where out.last.map({ t - $0 > 0.01 }) ?? true { out.append(t) }
+        var out: [Support] = []
+        for c in cands.sorted(by: { $0.top < $1.top }) where intersectionArea(f, c.rect) >= 0.8 * f.area {
+            if let last = out.last, c.top - last.top <= 0.01 { continue }
+            let lo = c.top, hi = c.top + height
+            // 그 윗면에 놓았을 때 다른 것과 높이 · 자리가 겹치면 (선반 칸이 낮다, 위에 다른 가구가 있다) 못 놓는다
+            let blocked = cands.contains { d in
+                d.id != c.id && min(hi, d.top) - max(lo, d.bottom) > 0.001 && overlap(f, d.rect) > 0
+            }
+            if !blocked { out.append(Support(top: c.top, id: c.id)) }
+        }
         return out
     }
 
-    /// 점 (x, z) 가 사각형 안(테두리 포함)에 있는가
-    static func contains(_ r: Rect2D, x: Double, z: Double) -> Bool {
+    /// 두 사각형이 겹치는 넓이 (m²). 볼록 다각형 자르기(Sutherland–Hodgman)
+    static func intersectionArea(_ a: Rect2D, _ b: Rect2D) -> Double {
+        var poly = outline(a)
+        let clip = outline(b)
+        let s: Double = signedArea(clip) >= 0 ? 1 : -1
+        for k in clip.indices {
+            let p = clip[k], q = clip[(k + 1) % clip.count]
+            func inside(_ v: (x: Double, z: Double)) -> Bool {
+                s * ((q.x - p.x) * (v.z - p.z) - (q.z - p.z) * (v.x - p.x)) >= -1e-12
+            }
+            var next: [(x: Double, z: Double)] = []
+            for m in poly.indices {
+                let cur = poly[m], prev = poly[(m + poly.count - 1) % poly.count]
+                let ci = inside(cur), pi = inside(prev)
+                if ci != pi {
+                    let d1x = cur.x - prev.x, d1z = cur.z - prev.z, d2x = q.x - p.x, d2z = q.z - p.z
+                    let t = ((p.x - prev.x) * d2z - (p.z - prev.z) * d2x) / (d1x * d2z - d1z * d2x)
+                    next.append((x: prev.x + t * d1x, z: prev.z + t * d1z))
+                }
+                if ci { next.append(cur) }
+            }
+            poly = next
+            if poly.isEmpty { return 0 }
+        }
+        return abs(signedArea(poly))
+    }
+
+    /// 사각형의 네 꼭짓점 (둘레 순서)
+    private static func outline(_ r: Rect2D) -> [(x: Double, z: Double)] {
         let ux = axis(r.yawDeg), uz = axis(r.yawDeg + 90)
-        let dx = x - r.cx, dz = z - r.cz
-        return abs(dx * ux.x + dz * ux.z) <= r.hx + eps && abs(dx * uz.x + dz * uz.z) <= r.hz + eps
+        return [(1.0, 1.0), (1, -1), (-1, -1), (-1, 1)].map { sx, sz in
+            (x: r.cx + sx * ux.x * r.hx + sz * uz.x * r.hz, z: r.cz + sx * ux.z * r.hx + sz * uz.z * r.hz)
+        }
+    }
+
+    private static func signedArea(_ p: [(x: Double, z: Double)]) -> Double {
+        var a = 0.0
+        for i in p.indices {
+            let j = (i + 1) % p.count
+            a += p[i].x * p[j].z - p[j].x * p[i].z
+        }
+        return a / 2
     }
 
     /// SAT: 두 OBB 의 최소 겹침 깊이. 겹치지 않으면 0.

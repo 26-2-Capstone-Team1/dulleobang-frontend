@@ -800,6 +800,9 @@ struct Placement: Codable, Identifiable, Hashable {
     var rotation: Rotation
     var isPlaceable: Bool?
     var collisions: [CollisionInfo]?
+    /// 이 가구를 받친 가구 id (책상 위 스탠드 → 책상). 바닥 · 띄워 둔 가구는 없음 — 키도 쓰지 않는다 (AI 팀 요청 9, 12.03).
+    /// 숫자 id 로 와도 받는다
+    @FlexibleOptionalID var supportedBy: String? = nil
 }
 
 struct PlacementsRequest: Codable { var placements: [Placement] }
