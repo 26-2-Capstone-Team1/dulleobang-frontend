@@ -5,21 +5,89 @@ import SwiftUI
 
 extension Color {
     init(rgb r: Double, _ g: Double, _ b: Double) { self.init(red: r / 255, green: g / 255, blue: b / 255) }
+
+    /// 밝은 화면과 어두운 화면(3D 뷰어)에서 다른 값을 쓰는 색
+    init(light: (Double, Double, Double), dark: (Double, Double, Double)) {
+        self.init(uiColor: UIColor { t in
+            let c = t.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: 1)
+        })
+    }
 }
 
 enum DB {
-    static let accent = Color(rgb: 87, 128, 73)          // #578049 세이지 그린 — 버튼 · 선택 · 3D 표시 · 지도 핀 (흰 글자 대비 4.6:1)
-    static let accentSoft = Color(rgb: 237, 244, 233)    // #EDF4E9 연한 초록 바탕 (배너 · 태그 · 보조 버튼)
+    // 색. 화면에서는 이 값들만 쓴다. 글자 색은 흰 바탕에서 4.5:1 이상이 되게 골랐다.
+    static let accent = Color(rgb: 87, 128, 73)          // #578049 세이지 그린: 버튼, 선택, 3D 표시, 지도 핀 (흰 바탕에서 4.6:1)
+    static let accentInk = Color(rgb: 74, 110, 63)       // #4A6E3F 연한 초록 바탕 위의 초록 글자 (accentSoft 위에서 5.2:1)
+    static let accentSoft = Color(rgb: 237, 244, 233)    // #EDF4E9 연한 초록 바탕 (보조 버튼, 바로가기)
     static let accentLine = Color(rgb: 210, 228, 201)    // #D2E4C9 연한 초록 테두리
-    static let ink = Color(rgb: 28, 28, 30)
-    static let sub = Color(rgb: 138, 132, 122)           // #8A847A 따뜻한 회색 보조 글자
-    static let faint = Color(rgb: 179, 173, 163)         // #B3ADA3
-    static let field = Color(rgb: 243, 240, 234)         // #F3F0EA 입력칸 (베이지 회색)
+    static let ink = Color(rgb: 28, 28, 30)              // 본문 글자
+    static let sub = Color(rgb: 111, 105, 95)            // #6F695F 따뜻한 회색 보조 글자 (흰 바탕 5.4:1, 입력칸 4.8:1)
+    static let faint = Color(rgb: 179, 173, 163)         // #B3ADA3 아이콘과 자리표시 전용. 글자에는 쓰지 않는다 (2.2:1)
+    static let field = Color(rgb: 243, 240, 234)         // #F3F0EA 입력칸, 칩 바탕
     static let group = Color(rgb: 248, 246, 242)         // #F8F6F2 묶음 바탕
-    static let line = Color(rgb: 236, 231, 223)          // #ECE7DF 선
-    static let danger = Color(rgb: 232, 72, 85)
+    static let line = Color(rgb: 236, 231, 223)          // #ECE7DF 선, 테두리
     static let kakao = Color(rgb: 254, 229, 0)
-    static let logo = Color(rgb: 207, 200, 188)          // 예전 타일 로고용 (지금 로고는 LogoMark)
+    static let kakaoInk = Color.black.opacity(0.85)      // 카카오 버튼 글자 (카카오 로그인 버튼 가이드의 검정 85%)
+
+    // 상태 색. 글자와 아이콘은 화면 밝기에 맞춰 바뀌고(…Text 없이 이름만), 흰 글자를 올리는 바탕은 Fill 을 쓴다
+    static let danger = Color(light: (200, 48, 61), dark: (255, 107, 107))    // 오류, 지우기, 관심 하트 (흰 바탕 5.3:1)
+    static let warning = Color(light: (166, 88, 0), dark: (255, 179, 64))     // 기다림, 덜 찍힘 (흰 바탕 5.2:1)
+    static let success = Color(light: (74, 110, 63), dark: (140, 199, 122))   // 완료, 들어감 (흰 바탕 5.8:1)
+    static let dangerFill = Color(rgb: 200, 48, 61)      // 흰 글자를 올리는 빨강 (5.3:1)
+    static let warningFill = Color(rgb: 166, 88, 0)      // 흰 글자를 올리는 주황 (5.2:1)
+    static let planDoor = Color(rgb: 166, 88, 0)         // 평면도의 문
+    static let planWindow = Color(rgb: 90, 170, 230)     // 평면도의 창
+    static let here = Color(rgb: 10, 132, 255)           // 촬영 지도의 내 위치
+
+    // 3D 뷰어 (어두운 화면)
+    static let night = Color(rgb: 18, 18, 18)            // 아래 도구 막대 바탕
+    static let nightFill = Color.white.opacity(0.14)     // 어두운 바탕 위 버튼
+    static let scrim = Color.black.opacity(0.55)         // 카메라 화면 위에 띄운 안내 뒤
+    static let toast = Color.black.opacity(0.78)         // 잠깐 뜨는 알림 바탕
+    static let nightSub = Color.white.opacity(0.7)       // 어두운 바탕 위 보조 글자, 고르지 않은 칸 글자, 눈높이 바
+    static let photoShade = Color.black.opacity(0.3)     // 사진 위아래 그늘 (사진 위 버튼과 칩이 보이게)
+
+    /// 그림자. 지도, 사진, 3D, 카메라 화면 위에 떠 있는 것에만 쓰고 이 세 값만 쓴다 (`.dbShadow(.card)`)
+    struct Shadow {
+        let color: Color
+        let radius: CGFloat
+        let y: CGFloat
+        static let card = Shadow(color: Color.black.opacity(0.15), radius: 10, y: 4)   // 떠 있는 카드, 알림, 촬영 안내
+        static let pin = Shadow(color: Color.black.opacity(0.25), radius: 4, y: 2)     // 지도 핀, 지도와 사진 위 작은 버튼
+        static let bar = Shadow(color: Color.black.opacity(0.08), radius: 8, y: -2)    // 화면 아래에 붙은 막대와 시트 (위로 드리운다)
+        var style: ShadowStyle { .drop(color: color, radius: radius, y: y) }
+    }
+
+    /// 간격 (padding, spacing). 이 값들만 쓴다
+    enum Space {
+        static let xxs: CGFloat = 2     // 위아래로 붙은 글자 줄
+        static let xs: CGFloat = 4      // 아이콘과 글자, 한 묶음 안
+        static let s: CGFloat = 8       // 칩 사이, 작은 묶음 사이
+        static let m: CGFloat = 12      // 목록 행과 카드 안쪽
+        static let l: CGFloat = 16      // 묶음 사이, 목록 화면 가장자리
+        static let xl: CGFloat = 20     // 기본 화면 가장자리
+        static let xxl: CGFloat = 24    // 구역 사이
+        static let xxxl: CGFloat = 32   // 큰 구역 사이
+        static let huge: CGFloat = 40   // 빈 화면과 불러오는 중 표시의 위아래
+    }
+
+    /// 모서리. 작은 사진 s, 버튼과 입력칸과 카드 m, 화면 위에 뜬 큰 묶음 l. 누르는 칩만 Capsule
+    enum Radius {
+        static let s: CGFloat = 8
+        static let m: CGFloat = 12
+        static let l: CGFloat = 16
+    }
+
+    /// 누르는 것의 최소 크기 (Apple HIG 44 pt)
+    static let minTap: CGFloat = 44
+}
+
+extension View {
+    /// 그림자는 DB.Shadow 값만 쓴다. on 이 false 면 그리지 않는다
+    func dbShadow(_ s: DB.Shadow, on: Bool = true) -> some View {
+        shadow(color: on ? s.color : Color.clear, radius: s.radius, x: 0, y: s.y)
+    }
 }
 
 // MARK: - 로고 · 검색
@@ -30,7 +98,7 @@ struct LogoView: View {
     var color: Color = DB.ink
 
     var body: some View {
-        HStack(spacing: size * 0.32) {
+        HStack(spacing: size * 0.32) {                      // 로고는 그림이라 글자 크기도 로고 크기를 따른다
             LogoMark().frame(width: size * 1.3, height: size * 1.3)
             Text(AppConfig.shared.brandName)
                 .font(.system(size: size, weight: .heavy))
@@ -103,11 +171,11 @@ struct LogoMark: View {
 struct SearchField: View {
     let placeholder: String
     @Binding var text: String
-    var cornerRadius: CGFloat = 22
+    var cornerRadius: CGFloat = DB.minTap / 2
     var onSubmit: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DB.Space.s) {
             Image(systemName: "magnifyingglass").foregroundStyle(DB.faint)
             TextField(placeholder, text: $text)
                 .submitLabel(.search)
@@ -115,13 +183,19 @@ struct SearchField: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(DB.faint) }
-                    .buttonStyle(.plain)
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(DB.faint)
+                        .frame(width: DB.minTap, height: DB.minTap)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("검색어 지우기")
             }
         }
         .font(.subheadline)
-        .padding(.horizontal, 14)
-        .frame(height: 44)
+        .padding(.leading, DB.Space.l)
+        .padding(.trailing, text.isEmpty ? DB.Space.l : 0)
+        .frame(height: DB.minTap)
         .background(DB.field, in: RoundedRectangle(cornerRadius: cornerRadius))
     }
 }
@@ -138,7 +212,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(DB.accent.opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.35),
-                        in: RoundedRectangle(cornerRadius: 14))
+                        in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 }
 
@@ -148,10 +222,10 @@ struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.bold))
-            .foregroundStyle(DB.accent.opacity(isEnabled ? 1 : 0.4))
+            .foregroundStyle(DB.accentInk.opacity(isEnabled ? 1 : 0.4))
             .frame(maxWidth: .infinity)
             .frame(height: 46)
-            .background(DB.accentSoft.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 12))
+            .background(DB.accentSoft.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 }
 
@@ -163,10 +237,12 @@ struct PillButtonStyle: ButtonStyle {
         configuration.label
             .font(.caption.weight(.bold))
             .lineLimit(1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, DB.Space.m)
+            .padding(.vertical, DB.Space.s)
             .foregroundStyle(filled || dark ? Color.white : DB.ink)
             .background(background, in: Capsule())
+            .frame(minHeight: DB.minTap)                    // 보이는 알약은 작아도 누르는 곳은 44 pt
+            .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
     private var background: Color { filled ? DB.accent : (dark ? Color.white.opacity(0.16) : DB.field) }
@@ -191,8 +267,8 @@ struct FieldBlock<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
+            VStack(alignment: .leading, spacing: DB.Space.xs) {
                 Text(title).font(.title3.weight(.bold)).foregroundStyle(DB.ink)
                 if let subtitle { Text(subtitle).font(.caption).foregroundStyle(DB.sub) }
             }
@@ -214,9 +290,9 @@ struct DBTextField: View {
             .textInputAutocapitalization(Self.capitalization(for: keyboard))
             .autocorrectionDisabled(keyboard != .default)
             .font(.body)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DB.Space.l)
             .frame(height: 50)
-            .background(DB.field, in: RoundedRectangle(cornerRadius: 12))
+            .background(DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 
     /// 이메일·URL 입력은 첫 글자 대문자 자동 변환을 끈다
@@ -228,31 +304,19 @@ struct DBTextField: View {
     }
 }
 
-/// 검정 선택 표시의 분할 버튼 ("공간 촬영 | 이미지 선택", "m² | 평")
+/// 둘 중 하나 고르기 ("월세 | 전세", "m² | 평"). iOS 기본 분할 컨트롤을 쓴다
 struct SegmentedPills<T: Hashable>: View {
     let options: [(value: T, label: String)]
     @Binding var selection: T
-    var height: CGFloat = 40
 
     var body: some View {
-        HStack(spacing: 4) {
+        Picker("", selection: $selection) {
             ForEach(options.indices, id: \.self) { i in
-                let on = selection == options[i].value
-                Button { selection = options[i].value } label: {
-                    Text(options[i].label)
-                        .font(.subheadline.weight(.bold))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height)
-                        .foregroundStyle(on ? Color.white : DB.sub)
-                        .background(on ? DB.ink : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Text(options[i].label).tag(options[i].value)
             }
         }
-        .padding(4)
-        .background(DB.field, in: RoundedRectangle(cornerRadius: 13))
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 }
 
@@ -266,12 +330,15 @@ struct Chip: View {
         Button(action: action) {
             Text(label)
                 .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14)
+                .padding(.horizontal, DB.Space.l)
                 .frame(height: 36)
                 .foregroundStyle(selected ? Color.white : DB.ink)
                 .background(selected ? DB.ink : DB.field, in: Capsule())
+                .frame(minHeight: DB.minTap)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -284,7 +351,7 @@ struct CheckRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: DB.Space.s) {
                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                     .font(.title3)
                     .foregroundStyle(checked ? DB.accent : DB.faint)
@@ -293,9 +360,11 @@ struct CheckRow: View {
                     .foregroundStyle(DB.ink)
                 Spacer(minLength: 0)
             }
+            .frame(minHeight: DB.minTap)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
     }
 }
 
@@ -306,12 +375,12 @@ struct GroupCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(spacing: 0) { content }
-            .background(DB.group, in: RoundedRectangle(cornerRadius: 16))
+            .background(DB.group, in: RoundedRectangle(cornerRadius: DB.Radius.l))
     }
 }
 
 struct RowDivider: View {
-    var body: some View { Rectangle().fill(Color.white).frame(height: 1).padding(.horizontal, 16) }
+    var body: some View { Rectangle().fill(Color.white).frame(height: 1).padding(.horizontal, DB.Space.l) }
 }
 
 /// "관심 매물 >" 같은 이동 행
@@ -323,17 +392,17 @@ struct NavRowLabel: View {
     var showsChevron = true
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DB.Space.s) {
             Text(title).foregroundStyle(titleColor)
-            Spacer(minLength: 8)
-            if let value { Text(value).font(.subheadline.weight(.bold)).foregroundStyle(valueColor) }
+            Spacer(minLength: DB.Space.s)
+            if let value { Text(value).font(.subheadline).foregroundStyle(valueColor) }
             if showsChevron {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(DB.faint)
             }
         }
-        .font(.body.weight(.medium))
-        .padding(.horizontal, 20)
-        .frame(height: 58)
+        .font(.body)
+        .padding(.horizontal, DB.Space.xl)
+        .frame(minHeight: 56)
         .contentShape(Rectangle())
     }
 }
@@ -344,25 +413,12 @@ struct InfoRow: View {
     let value: String
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(DB.ink)
+            Text(label).font(.subheadline).foregroundStyle(DB.sub)
                 .frame(width: 112, alignment: .leading)
-            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(DB.ink)
+            Text(value).font(.subheadline).foregroundStyle(DB.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-    }
-}
-
-/// 옵션 표시용 연한 초록 태그
-struct OptionTag: View {
-    let label: String
-    var body: some View {
-        Text(label)
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .foregroundStyle(DB.accent)
-            .background(DB.accentSoft, in: Capsule())
     }
 }
 
@@ -372,15 +428,15 @@ struct EmptyStateView: View {
     var message: String? = nil
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 34)).foregroundStyle(DB.faint)
+        VStack(spacing: DB.Space.s) {
+            Image(systemName: icon).font(.largeTitle).foregroundStyle(DB.faint)
             Text(title).font(.headline).foregroundStyle(DB.ink)
             if let message {
                 Text(message).font(.subheadline).foregroundStyle(DB.sub).multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
+        .padding(.vertical, DB.Space.huge)
     }
 }
 
@@ -479,24 +535,27 @@ struct DemoBadge: View {
     var body: some View {
         Text("데모")
             .font(.caption2.weight(.bold))
-            .foregroundStyle(DB.accent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .foregroundStyle(DB.accentInk)
+            .padding(.horizontal, DB.Space.s)
+            .padding(.vertical, DB.Space.xs)
             .background(DB.accentSoft, in: Capsule())
             .overlay(Capsule().stroke(DB.accentLine))
     }
 }
 
-/// 3D 공간이 준비된 매물 표시 (카드 · 목록 · 지도 · 채팅에서 같은 모양: 큐브 + "3D")
+/// 사진 위의 3D 표시 (카드, 목록, 지도, 채팅의 사진). 사진 위 글자는 바탕이 있어야 읽혀서 알약 모양을 쓴다.
+/// 사진 밖에서는 StatusLabel("3D 공간") 을 쓴다
 struct ThreeDBadge: View {
     var body: some View {
-        HStack(spacing: 2) {
-            Image(systemName: "cube.fill").font(.system(size: 8, weight: .bold))
-            Text("3D").font(.system(size: 10, weight: .heavy))
+        HStack(spacing: DB.Space.xxs) {
+            Image(systemName: "cube.fill")
+            Text("3D")
         }
+        .font(.caption2.weight(.bold))
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)          // 사진을 덮지 않게 너무 커지지 않는다
         .foregroundStyle(Color.white)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.horizontal, DB.Space.s)
+        .padding(.vertical, DB.Space.xxs)
         .background(DB.accent, in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("3D 공간 있음")
@@ -509,26 +568,36 @@ struct VerifiedBrokerBadge: View {
     var body: some View {
         if compact {
             Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 13, weight: .bold))
+                .font(.footnote.weight(.bold))
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .foregroundStyle(Color.white, DB.accent)
-                .padding(3)
+                .padding(DB.Space.xxs)
                 .background(Color.white, in: Circle())
                 .accessibilityLabel("인증 중개사")
         } else {
-            Label("인증 중개사", systemImage: "checkmark.seal.fill")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(DB.accent)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(DB.accentSoft, in: Capsule())
+            StatusLabel(text: "인증 중개사", icon: "checkmark.seal.fill")
         }
+    }
+}
+
+/// 상태 표시: 아이콘 + 글자, 바탕 없음 (3D 공간, LiDAR 실측, 인증 중개사, 3D 생성 상태)
+struct StatusLabel: View {
+    let text: String
+    let icon: String
+    var color: Color = DB.accentInk
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
+            .lineLimit(1)
     }
 }
 
 /// 관심 매물 하트. framed = 상세 화면 하단의 네모 버튼, onPhoto = 사진 위 (안 눌렸으면 흰 하트 + 그림자)
 struct HeartButton: View {
     let listingId: String
-    var size: CGFloat = 22
+    var font: Font = .title2
     var framed = false
     var onPhoto = false
     @EnvironmentObject private var session: Session
@@ -539,14 +608,15 @@ struct HeartButton: View {
             Task { await session.toggleFavorite(listingId) }
         } label: {
             Image(systemName: on ? "heart.fill" : "heart")
-                .font(.system(size: size, weight: onPhoto ? .semibold : .regular))
+                .font(font.weight(onPhoto ? .semibold : .regular))
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .foregroundStyle(onPhoto && !on ? Color.white : DB.danger)
-                .shadow(color: onPhoto ? Color.black.opacity(0.4) : Color.clear, radius: 2, y: 1)
-                .frame(width: framed ? 54 : 36, height: framed ? 54 : 36)
+                .dbShadow(.pin, on: onPhoto)
+                .frame(width: framed ? 54 : DB.minTap, height: framed ? 54 : DB.minTap)
                 .background {
                     if framed {
-                        RoundedRectangle(cornerRadius: 14).fill(Color.white)
-                        RoundedRectangle(cornerRadius: 14).stroke(DB.line)
+                        RoundedRectangle(cornerRadius: DB.Radius.m).fill(Color.white)
+                        RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.line)
                     }
                 }
                 .contentShape(Rectangle())
@@ -556,22 +626,22 @@ struct HeartButton: View {
     }
 }
 
-/// 홈 2열 카드: 큰 사진(3D 표시) · "월세 1000/57" · "원룸 · 7평 · 4층" · "관리비 7만 · 흑석동". ♡ 는 ListingTile 이 사진 위에 얹는다
+/// 홈 2열 카드: 큰 사진(3D 표시), "월세 1000/57", "원룸, 7평, 4층", "관리비 7만, 흑석동". 하트는 ListingTile 이 사진 위에 얹는다
 struct ListingCard: View {
     let listing: Listing
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: DB.Space.xxs) {
             RemoteImage(uri: listing.coverUri, placeholderIcon: "house")
                 .aspectRatio(4 / 3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
                 .overlay(alignment: .topLeading) {
-                    if listing.isSpaceReady { ThreeDBadge().padding(7) }
+                    if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.s) }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if listing.agent?.isVerified == true { VerifiedBrokerBadge(compact: true).padding(6) }
+                    if listing.agent?.isVerified == true { VerifiedBrokerBadge(compact: true).padding(DB.Space.s) }
                 }
-                .padding(.bottom, 6)
-            Text(Fmt.price(listing)).font(.callout.weight(.heavy)).foregroundStyle(DB.ink).lineLimit(1)
+                .padding(.bottom, DB.Space.s)
+            Text(Fmt.price(listing)).font(.callout.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1)
             Text(Fmt.cardFacts(listing).ifEmpty(" ")).font(.footnote).foregroundStyle(DB.ink).lineLimit(1)
             Text(Fmt.cardSub(listing)).font(.caption).foregroundStyle(DB.sub).lineLimit(1)
         }
@@ -586,25 +656,25 @@ struct ListingTile: View {
         NavigationLink(value: AppRoute.listing(listing.listingId)) { ListingCard(listing: listing) }
             .buttonStyle(.plain)
             .overlay(alignment: .topTrailing) {
-                HeartButton(listingId: listing.listingId, size: 20, onPhoto: true).padding(2)
+                HeartButton(listingId: listing.listingId, font: .title3, onPhoto: true)
             }
     }
 }
 
-/// 최근 본 매물 (옆으로 넘기는 한 줄): 작은 사진 · "500/31" · "상도동 · 원룸"
+/// 최근 본 매물 (옆으로 넘기는 한 줄): 작은 사진, "월세 500/31", "상도동, 원룸"
 struct ListingMiniCard: View {
     let listing: Listing
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: DB.Space.xxs) {
             RemoteImage(uri: listing.coverUri, placeholderIcon: "house")
                 .frame(width: 128, height: 88)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
                 .overlay(alignment: .topLeading) {
-                    if listing.isSpaceReady { ThreeDBadge().padding(5) }
+                    if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.xs) }
                 }
-                .padding(.bottom, 4)
-            Text(Fmt.priceShort(listing)).font(.footnote.weight(.heavy)).foregroundStyle(DB.ink).lineLimit(1)
-            Text([Fmt.dong(listing.location), Fmt.roomType(listing.roomType)].filter { !$0.isEmpty }.joined(separator: " · ").ifEmpty(" "))
+                .padding(.bottom, DB.Space.xs)
+            Text(Fmt.price(listing)).font(.footnote.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1)
+            Text([Fmt.dong(listing.location), Fmt.roomType(listing.roomType)].filter { !$0.isEmpty }.joined(separator: ", ").ifEmpty(" "))
                 .font(.caption2).foregroundStyle(DB.sub).lineLimit(1)
         }
         .frame(width: 128, alignment: .leading)
@@ -612,26 +682,27 @@ struct ListingMiniCard: View {
     }
 }
 
-/// 목록 행 (지도 시트 · 관심 매물 · 검색 결과): 사진 · "500/31" · "원룸" · "3층, 관리비 5만" · ♡
+/// 목록 행 (지도 시트, 관심 매물, 검색 결과): 사진, "500/31", "월세, 원룸, 7평, 3층", "관리비 5만, 흑석동", 하트
 struct ListingRow: View {
+    static let thumb: CGFloat = 72
     let listing: Listing
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             NavigationLink(value: AppRoute.listing(listing.listingId)) {
-                HStack(spacing: 14) {
+                HStack(spacing: DB.Space.m) {
                     RemoteImage(uri: listing.coverUri, placeholderIcon: "house")
-                        .frame(width: 72, height: 72)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .frame(width: Self.thumb, height: Self.thumb)
+                        .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
                         .overlay(alignment: .topLeading) {
-                            if listing.isSpaceReady { ThreeDBadge().padding(4) }
+                            if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.xs) }
                         }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(Fmt.priceShort(listing)).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
-                            if listing.agent?.isVerified == true { VerifiedBrokerBadge() }     // 방 정보 줄에 두면 "오피스텔 · 6.3평…" 처럼 층이 잘렸다
+                    VStack(alignment: .leading, spacing: DB.Space.xs) {
+                        HStack(spacing: DB.Space.s) {
+                            Text(Fmt.priceShort(listing)).font(.headline).foregroundStyle(DB.ink)
+                            if listing.agent?.isVerified == true { VerifiedBrokerBadge() }     // 방 정보 줄에 두면 층이 잘린다
                         }
-                        Text([Fmt.dealLabel(listing), Fmt.cardFacts(listing)].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption.weight(.medium)).foregroundStyle(DB.ink).lineLimit(1)
+                        Text([Fmt.dealLabel(listing), Fmt.cardFacts(listing)].filter { !$0.isEmpty }.joined(separator: ", "))
+                            .font(.caption).foregroundStyle(DB.ink).lineLimit(1)
                         Text(Fmt.cardSub(listing)).font(.caption).foregroundStyle(DB.sub).lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -648,18 +719,15 @@ struct ListingRow: View {
 struct StatusBadge: View {
     let status: String?
     var body: some View {
-        let style: (text: String, color: Color) = {
+        let style: (text: String, icon: String, color: Color) = {
             switch status ?? "NONE" {
-            case "COMPLETED": return ("3D 준비됨", Color.green)
-            case "QUEUED", "RUNNING": return ("3D 생성 중", Color.orange)
-            case "FAILED": return ("3D 실패", Color.red)
-            default: return ("사진만", Color.gray)
+            case "COMPLETED": return ("3D 준비됨", "cube.fill", DB.accentInk)
+            case "QUEUED", "RUNNING": return ("3D 만드는 중", "clock", DB.sub)
+            case "FAILED": return ("3D 실패", "exclamationmark.triangle.fill", DB.danger)
+            default: return ("사진만", "photo", DB.sub)
             }
         }()
-        Text(style.text).font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(style.color.opacity(0.15), in: Capsule())
-            .foregroundStyle(style.color)
+        StatusLabel(text: style.text, icon: style.icon, color: style.color)
     }
 }
 
@@ -667,8 +735,8 @@ struct StatusBadge: View {
 
 /// 칩·태그를 폭에 맞춰 줄바꿈하며 배치
 struct FlowLayout: Layout {
-    var spacing: CGFloat = 8
-    var lineSpacing: CGFloat = 8
+    var spacing: CGFloat = DB.Space.s
+    var lineSpacing: CGFloat = DB.Space.s
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -705,7 +773,7 @@ struct FlowLayout: Layout {
 
 /// FlowLayout 을 뷰처럼 쓰기 위한 래퍼: `FlowStack { Chip(...); Chip(...) }`
 struct FlowStack<Content: View>: View {
-    var spacing: CGFloat = 8
+    var spacing: CGFloat = DB.Space.s
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -722,11 +790,11 @@ struct ToastView: View {
         Text(text)
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color.black.opacity(0.78), in: Capsule())
-            .padding(.top, 8)
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .padding(.horizontal, DB.Space.l)
+            .padding(.vertical, DB.Space.m)
+            .background(DB.toast, in: Capsule())
+            .padding(.top, DB.Space.s)
+            .transition(.opacity)
     }
 }
 
@@ -758,7 +826,13 @@ extension Error {
             default: return url.localizedDescription
             }
         }
-        if let d = self as? DecodingError { return "서버 응답 형식이 예상과 다릅니다: " + Self.describe(d) }
+        if let d = self as? DecodingError {
+            #if DEBUG
+            return "서버 응답을 읽지 못했습니다. (\(Self.describe(d)))"
+            #else
+            return "서버 응답을 읽지 못했습니다. 잠시 후 다시 시도해 주세요."
+            #endif
+        }
         return localizedDescription
     }
 
@@ -776,7 +850,7 @@ extension Error {
         case .keyNotFound(let key, let ctx):
             return "‘\(key.stringValue)’ 필드가 없습니다 (\(path(ctx)))"
         case .typeMismatch(_, let ctx), .valueNotFound(_, let ctx):
-            return "‘\(path(ctx))’ 값의 형식이 다릅니다 · \(ctx.debugDescription)"
+            return "‘\(path(ctx))’ 값의 형식이 다릅니다. \(ctx.debugDescription)"
         case .dataCorrupted(let ctx):
             return ctx.debugDescription
         @unknown default:
@@ -795,7 +869,7 @@ struct QuickFilterBar: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
+            HStack(spacing: DB.Space.s) {
                 chip("3D로 보기", icon: "cube.fill", on: query.spaceOnly) { query.spaceOnly.toggle() }
                 chip("월세", on: query.dealType == "MONTHLY") {
                     query.dealType = query.dealType == "MONTHLY" ? nil : "MONTHLY"
@@ -815,25 +889,26 @@ struct QuickFilterBar: View {
                     }
                 }
             }
-            .padding(.horizontal, floating ? 16 : 20)
-            .padding(.vertical, floating ? 6 : 1)
+            .padding(.horizontal, floating ? DB.Space.l : DB.Space.xl)
         }
     }
 
     private func chip(_ label: String, icon: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon { Image(systemName: icon).font(.system(size: 11, weight: .bold)) }
+            HStack(spacing: DB.Space.xs) {
+                if let icon { Image(systemName: icon).font(.caption2.weight(.bold)) }
                 Text(label)
             }
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .padding(.horizontal, 13)
+            .padding(.horizontal, DB.Space.m)
             .frame(height: 34)
             .foregroundStyle(on ? Color.white : DB.ink)
             .background(on ? DB.accent : Color.white, in: Capsule())
             .overlay(Capsule().stroke(on ? Color.clear : DB.line))
-            .shadow(color: floating ? Color.black.opacity(0.12) : Color.clear, radius: 4, y: 2)
+            .dbShadow(.pin, on: floating)
+            .frame(minHeight: DB.minTap)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -842,27 +917,27 @@ struct QuickFilterBar: View {
 
 /// "내 가구가 들어가는 방 찾기" 바로가기 (홈 · 마이페이지) → 가구로 매물 비교
 struct CompareBanner: View {
-    var title = "내 침대 · 책상이 들어가는 방만 보기"
-    var subtitle = "촬영해 둔 내 가구로 3D 매물을 자동으로 비교해요"
+    var title = "내 가구가 들어가는 방만 보기"
+    var subtitle = "내 가구를 3D 매물에 자동으로 놓아 비교해요"
 
     var body: some View {
         NavigationLink(value: AppRoute.compare([])) {
-            HStack(spacing: 12) {
+            HStack(spacing: DB.Space.m) {
                 Image(systemName: "sofa")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(Color.white)
                     .frame(width: 40, height: 40)
-                    .background(DB.accent, in: RoundedRectangle(cornerRadius: 11))
-                VStack(alignment: .leading, spacing: 2) {
+                    .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                     Text(title).font(.subheadline.weight(.bold)).foregroundStyle(DB.ink)
                     Text(subtitle).font(.caption).foregroundStyle(DB.sub)
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(DB.accent)
+                Spacer(minLength: DB.Space.xs)
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(DB.accentInk)
             }
-            .padding(12)
-            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(DB.accentLine))
+            .padding(DB.Space.m)
+            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+            .overlay(RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.accentLine))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

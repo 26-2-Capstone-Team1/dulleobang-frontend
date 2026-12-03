@@ -1520,7 +1520,7 @@ final class CaptureLogTests: XCTestCase {
         XCTAssertGreaterThan(picked.filter { poses[$0].blurPx == 0.5 }.count, 200, "구간 안에서는 덜 흔들린 사진")
         XCTAssertFalse(picked.contains { poses[$0].tracking != "normal" }, "추적이 불안정했던 사진은 같은 구간의 다른 사진으로")
         XCTAssertEqual(FrameThinning.pick(Array(poses.prefix(120)), limit: 300), Array(0..<120), "한도 이하면 그대로")
-        XCTAssertEqual(CaptureFlowView.keptText(312, kind: .furniture), "312→300장", "촬영 중에도 300장만 보낸다는 걸 보여 준다")
+        XCTAssertEqual(CaptureFlowView.keptText(312, kind: .furniture), "312장 중 300장", "촬영 중에도 300장만 보낸다는 걸 보여 준다")
         XCTAssertEqual(CaptureFlowView.keptText(312, kind: .room), "312장")
         XCTAssertEqual(CaptureFlowView.keptText(300, kind: .furniture), "300장")
 

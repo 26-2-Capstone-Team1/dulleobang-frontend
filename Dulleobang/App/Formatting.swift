@@ -57,7 +57,7 @@ enum Fmt {
         return f == 0 ? "없음" : "\(f)만 원"
     }
 
-    /// 카드 셋째 줄: "4층, 관리비 6만" · 층 정보가 없으면 "26.44m² · 즉시"
+    /// 카드 셋째 줄: "4층, 관리비 6만". 층 정보가 없으면 "26.44m², 즉시"
     static func cardDetail(_ l: Listing) -> String {
         if let f = l.floor {
             let fee = l.maintenanceFee.map { $0 == 0 ? "관리비 없음" : "관리비 \($0)만" } ?? "관리비 협의"
@@ -66,7 +66,7 @@ enum Fmt {
         var parts: [String] = []
         if let a = l.area { parts.append(sqm(a)) }
         parts.append(available(l.availableFrom))
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     /// "3층 / 5층"
@@ -125,6 +125,9 @@ enum Fmt {
     }
 
     /// RoomPlan 가구 종류(영문) → 한글. 모르는 값은 그대로
+    /// 가구 하나의 이름: objects.json 의 labelKo 가 있으면 그것, 없으면 종류 이름 (AI 팀 12.03)
+    static func objectName(_ o: SceneObject) -> String { o.labelKo ?? objectLabel(o.category) }
+
     static func objectLabel(_ category: String) -> String {
         switch category {
         case "bed": return "침대"
@@ -153,9 +156,9 @@ enum Fmt {
     /// 3D 뷰어(viewer.js 의 objectNames)도 같은 목록 · 같은 순서로 번호를 붙여서, 가구 구분 · 가구 빼기 목록과 3D 라벨이 맞는다
     static func objectNames(_ objects: [SceneObject]) -> [String: String] {
         var count: [String: Int] = [:], seen: [String: Int] = [:], out: [String: String] = [:]
-        for o in objects { count[objectLabel(o.category), default: 0] += 1 }
+        for o in objects { count[objectName(o), default: 0] += 1 }
         for o in objects {
-            let name = objectLabel(o.category)
+            let name = objectName(o)
             guard count[name, default: 0] > 1 else { out[o.objectId] = name; continue }
             seen[name, default: 0] += 1
             out[o.objectId] = "\(name) \(seen[name, default: 1])"
@@ -234,24 +237,24 @@ enum Fmt {
         return (p == p.rounded() ? String(Int(p)) : String(format: "%.1f", p)) + "평"
     }
 
-    /// 상세 핵심 칸: 23.06 → "23.1㎡ · 7평"
-    static func areaShort(_ sqm: Double) -> String { String(format: "%.1f㎡ · ", sqm) + pyeong(sqm) }
+    /// 상세 핵심 칸: 23.06 → "23.1㎡ (7평)"
+    static func areaShort(_ sqm: Double) -> String { String(format: "%.1f㎡ (", sqm) + pyeong(sqm) + ")" }
 
-    /// 카드 둘째 줄: "원룸 · 7평 · 4층" (없는 값은 뺀다)
+    /// 카드 둘째 줄: "원룸, 7평, 4층" (없는 값은 뺀다)
     static func cardFacts(_ l: Listing) -> String {
         var parts: [String] = []
         let type = roomType(l.roomType)
         if !type.isEmpty { parts.append(type) }
         if let a = l.area, a > 0 { parts.append(pyeong(a)) }
         if let f = l.floor { parts.append(floorLabel(f)) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
-    /// 카드 셋째 줄: "관리비 7만 · 흑석동"
+    /// 카드 셋째 줄: "관리비 7만, 흑석동"
     static func cardSub(_ l: Listing) -> String {
         let fee = l.maintenanceFee.map { $0 == 0 ? "관리비 없음" : "관리비 \($0)만" } ?? "관리비 협의"
         let place = dong(l.location)
-        return place.isEmpty ? fee : "\(fee) · \(place)"
+        return place.isEmpty ? fee : "\(fee), \(place)"
     }
 
     /// "서울 동작구 흑석동 중앙하이츠 402호" → "흑석동" (동 · 읍 · 면이 없으면 구, 그것도 없으면 "")

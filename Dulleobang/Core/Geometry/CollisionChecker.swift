@@ -263,6 +263,6 @@ enum CollisionChecker {
             }
             if !parts.contains(s) { parts.append(s) }
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 }

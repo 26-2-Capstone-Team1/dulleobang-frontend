@@ -489,7 +489,7 @@ final class APIDecodingTests: XCTestCase {
         XCTAssertTrue(problem("INTERNAL_ERROR", 500).displayMessage.hasSuffix("(INTERNAL_ERROR)"))
         XCTAssertTrue(problem("INVALID_CAPTURE_ZIP", 422).displayMessage.hasPrefix("촬영 파일을"))
         // 모르는 코드는 상태 번호로 고른 문구 + 코드
-        XCTAssertEqual(problem("SOME_NEW_CODE", 429).displayMessage, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (SOME_NEW_CODE · 429)")
+        XCTAssertEqual(problem("SOME_NEW_CODE", 429).displayMessage, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (SOME_NEW_CODE, 429)")
         // 코드도 문구도 없는 응답
         XCTAssertEqual(APIError(status: 503, body: "<html>").displayMessage, "서버에 문제가 생겼습니다. 잠시 후 다시 시도해 주세요. (503)")
         XCTAssertEqual(APIError(status: 404, body: "").displayMessage, "요청한 정보를 찾을 수 없습니다. (404)")
@@ -554,7 +554,7 @@ final class FormattingTests: XCTestCase {
         l.floor = nil
         l.area = 26.44
         l.availableFrom = "IMMEDIATE"
-        XCTAssertEqual(Fmt.cardDetail(l), "26.44m² · 즉시")
+        XCTAssertEqual(Fmt.cardDetail(l), "26.44m², 즉시")
     }
 
     func testShortLocation() {
@@ -747,14 +747,14 @@ final class MockBackendTests: XCTestCase {
         }
     }
 
-    /// 가구 촬영 처리 작업이 대기열에 머물면 취소 (POST v1/ai-jobs/{id}/cancel) → 작업은 '취소됨', 가구는 다시 찍을 수 있게
+    /// 가구 촬영 처리 작업이 대기열에 머물면 취소 (POST ai-jobs/{id}/cancel) → 작업은 '취소됨', 가구는 다시 찍을 수 있게
     func testCancelQueuedFurnitureJob() async throws {
         let backend = MockBackend(storeURL: nil)
         let made: CreateFurnitureResponse = try await call(backend, "POST", "furniture", body: CreateFurnitureRequest(name: "식탁 의자", category: "chair"))
         let acc: Accepted = try await call(backend, "POST", "furniture/\(made.furnitureId)/captures")
         var mine = try await list(backend, "users/me/furniture", of: Furniture.self)
         XCTAssertEqual(mine.first { $0.furnitureId == made.furnitureId }?.activeJobId, acc.jobId, "처리 중인 작업 번호가 가구에 붙는다")
-        let _: Empty = try await call(backend, "POST", "v1/ai-jobs/\(acc.jobId)/cancel")
+        let _: Empty = try await call(backend, "POST", "ai-jobs/\(acc.jobId)/cancel")
         let job: AIJob = try await call(backend, "GET", "ai-jobs/\(acc.jobId)")
         XCTAssertTrue(job.isFailed, "취소도 끝난 것으로 (폴링이 멈춤)")
         XCTAssertEqual(job.statusLabel, "취소됨")
@@ -1141,19 +1141,19 @@ final class AppScreenTests: XCTestCase {
         XCTAssertEqual(Fmt.pyeong(23.06), "7평")
         XCTAssertEqual(Fmt.pyeong(21.54), "6.5평")
         XCTAssertEqual(Fmt.pyeong(34.82), "10.5평")
-        XCTAssertEqual(Fmt.areaShort(23.06), "23.1㎡ · 7평")
+        XCTAssertEqual(Fmt.areaShort(23.06), "23.1㎡ (7평)")
     }
 
     func testCardLines() {
         let l = listing()
-        XCTAssertEqual(Fmt.cardFacts(l), "원룸 · 7평 · 4층")
-        XCTAssertEqual(Fmt.cardSub(l), "관리비 7만 · 흑석동")
+        XCTAssertEqual(Fmt.cardFacts(l), "원룸, 7평, 4층")
+        XCTAssertEqual(Fmt.cardSub(l), "관리비 7만, 흑석동")
         XCTAssertEqual(Fmt.feeShort(l), "7만 원")
         let bare = listing(location: "", fee: nil, area: nil, floor: nil)
         XCTAssertEqual(Fmt.cardFacts(bare), "원룸")
         XCTAssertEqual(Fmt.cardSub(bare), "관리비 협의")
         XCTAssertEqual(Fmt.feeShort(bare), "협의")
-        XCTAssertEqual(Fmt.cardSub(listing(fee: 0)), "관리비 없음 · 흑석동")
+        XCTAssertEqual(Fmt.cardSub(listing(fee: 0)), "관리비 없음, 흑석동")
     }
 
     func testDong() {
@@ -1264,5 +1264,42 @@ final class ServerConfigTests: XCTestCase {
         defer { if let saved { UserDefaults.standard.set(saved, forKey: "baseURL") } }
         XCTAssertEqual(AppConfig.shared.baseURL.absoluteString, "https://34.47.87.3/api")          // 11.19 부터 HTTPS (443)
         XCTAssertEqual(AssetURL.resolve("/files/a.ply")?.absoluteString, "https://34.47.87.3/files/a.ply")
+    }
+}
+
+/// AI 파트 12.03 요청: objects.json 의 labelKo, category 없는 물체, removable:false, 거울(mirror.json)
+final class AIPart1203Tests: XCTestCase {
+    func testObjectsWithKoreanNamesUnknownCategoryAndMirror() throws {
+        let json = """
+        {"objects": [
+          {"objectId": "o1", "category": "storage", "labelKo": "상부장", "removable": false,
+           "position": {"x": 0, "y": 1.8, "z": 0}, "rotation": {"yaw": 0}, "dimensions": {"width": 1, "height": 0.6, "depth": 0.35}},
+          {"objectId": "rack_1", "label_ko": "천장 빨래건조대", "modelUri": "furniture/rack_1.glb",
+           "position": {"x": 1, "y": 2.2, "z": 0}, "dimensions": {"width": 1.2, "height": 0.1, "depth": 0.4}},
+          {"objectId": "broken"}
+        ],
+        "mirror": {"center": [0, 1.2, -1], "normal": {"x": 0, "y": 0, "z": 1}, "u": [1, 0, 0], "v": [0, 1, 0], "width": 0.5, "height": 0.8}}
+        """
+        let s = try JSONDecoder().decode(SpaceResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(s.objects.map(\.objectId), ["o1", "rack_1"], "못 읽는 항목만 빠지고 방은 연다")
+        XCTAssertEqual(s.objects[1].category, "other", "category 가 없으면 other")
+        XCTAssertEqual(s.objects[1].modelUri, "furniture/rack_1.glb")
+        XCTAssertEqual(s.objects[1].rotation.yaw, 0)
+        XCTAssertTrue(s.objects[0].isFixture, "removable:false 는 고정 설비")
+        XCTAssertFalse(s.objects[0].canRemove, "고정 설비는 뺄 수 없다")
+        let names = Fmt.objectNames(s.objects)
+        XCTAssertEqual(names["o1"], "상부장")
+        XCTAssertEqual(names["rack_1"], "천장 빨래건조대")
+        XCTAssertEqual(s.mirrors.count, 1)
+        XCTAssertEqual(s.mirrors.first?.normal, [0, 0, 1])
+        XCTAssertEqual(s.mirrors.first?.width, 0.5)
+    }
+
+    func testMirrorJsonShapes() {
+        let one = #"{"center": [0, 1, 0], "normal": [1, 0, 0], "width": 1, "height": 2}"#
+        XCTAssertEqual(MirrorPlane.list(from: Data("[\(one), {\"center\": [0, 1, 0]}]".utf8)).count, 1, "모자란 항목은 뺀다")
+        XCTAssertEqual(MirrorPlane.list(from: Data("{\"mirrors\": [\(one)]}".utf8)).first?.u, [1, 0, 0], "u 가 없으면 [1, 0, 0]")
+        XCTAssertEqual(MirrorPlane.list(from: Data(one.utf8)).count, 1)
+        XCTAssertTrue(MirrorPlane.list(from: Data("not json".utf8)).isEmpty)
     }
 }

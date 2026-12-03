@@ -32,7 +32,7 @@ struct ListingDetailView: View {
             if let l = listing {
                 content(l)
             } else if let loadError {
-                VStack(spacing: 12) {
+                VStack(spacing: DB.Space.m) {
                     EmptyStateView(icon: "exclamationmark.triangle", title: "매물을 불러오지 못했습니다", message: loadError)
                     Button("다시 시도") { reloadToken += 1 }.buttonStyle(.dbPill())
                 }
@@ -90,14 +90,14 @@ struct ListingDetailView: View {
                 PhotoCarousel(uris: l.photoUris, show3D: l.isSpaceReady,
                               onOpen3D: { open3D(l) }, onOpenPlan: { openPlan(l) })
 
-                VStack(alignment: .leading, spacing: 28) {
-                    VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: DB.Space.xxxl) {
+                    VStack(alignment: .leading, spacing: DB.Space.xs) {
                         badges(l)
                         Text(Fmt.price(l)).font(.title.weight(.bold)).foregroundStyle(DB.ink)
                         if !l.location.isEmpty {
                             Text(l.location).font(.subheadline).foregroundStyle(DB.sub)
                         }
-                        FactGrid(listing: l).padding(.top, 8)
+                        FactGrid(listing: l).padding(.top, DB.Space.l)
                     }
 
                     section("3D 공간") { spaceCard(l) }
@@ -133,9 +133,9 @@ struct ListingDetailView: View {
                         section(a.isVerified ? "중개사" : "등록한 사람") { agentRow(a) }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 22)
-                .padding(.bottom, 24)
+                .padding(.horizontal, DB.Space.xl)
+                .padding(.top, DB.Space.xxl)
+                .padding(.bottom, DB.Space.xxl)
             }
         }
         .ignoresSafeArea(edges: .top)
@@ -144,28 +144,22 @@ struct ListingDetailView: View {
     }
 
     private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: DB.Space.m) {
             Text(title).font(.title3.weight(.bold)).foregroundStyle(DB.ink)
             content()
         }
     }
 
-    /// 가격 위 표시: 3D · LiDAR 실측 · 인증 중개사
+    /// 가격 위 표시: 3D 공간, LiDAR 실측, 인증 중개사 (바탕 없이 아이콘 + 글자)
     @ViewBuilder private func badges(_ l: Listing) -> some View {
         let measured = l.isSpaceReady && (space?.roomDimensions != nil || space?.roomGeometry?.walls.isEmpty == false)
         if l.isSpaceReady || l.agent?.isVerified == true {
-            HStack(spacing: 6) {
-                if l.isSpaceReady { ThreeDBadge() }
-                if measured {
-                    Label("LiDAR 실측", systemImage: "ruler")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(DB.accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(DB.accentSoft, in: Capsule())
-                }
+            HStack(spacing: DB.Space.m) {
+                if l.isSpaceReady { StatusLabel(text: "3D 공간", icon: "cube.fill") }
+                if measured { StatusLabel(text: "LiDAR 실측", icon: "ruler") }
                 if l.agent?.isVerified == true { VerifiedBrokerBadge() }
             }
+            .padding(.bottom, DB.Space.xs)
         }
     }
 
@@ -183,17 +177,19 @@ struct ListingDetailView: View {
     // MARK: - 3D 공간 카드 (둘러방 기능)
 
     private func spaceCard(_ l: Listing) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: DB.Space.m) {
             switch l.space3DInfo?.status ?? "NONE" {
             case "COMPLETED":
-                HStack(spacing: 12) {
-                    MiniFloorPlan(room: space.map { Room(space: $0) })
-                        .frame(width: 104, height: 78)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DB.line))
-                        .contentShape(Rectangle())
-                        .onTapGesture { openPlan(l) }
-                        .accessibilityAddTraits(.isButton)
+                HStack(spacing: DB.Space.m) {
+                    Button { openPlan(l) } label: {
+                        MiniFloorPlan(room: space.map { Room(space: $0) })
+                            .frame(width: 104, height: 78)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.s))
+                            .overlay(RoundedRectangle(cornerRadius: DB.Radius.s).stroke(DB.line))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("평면도 보기")
                     if let s = space {
                         spaceSummary(s)
                     } else {
@@ -206,7 +202,7 @@ struct ListingDetailView: View {
                     Label("3D 공간 둘러보기", systemImage: "cube.transparent")
                 }
                 .buttonStyle(.dbPrimary)
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     // 입주 예상 공간은 각자 만든다: 만든 게 있으면 열고, 없으면 "가구 빼 보기"로 만든다
                     if let rs = myRoomState?.roomStateId {
                         Button {
@@ -231,7 +227,7 @@ struct ListingDetailView: View {
                     .buttonStyle(.dbSecondary)
                 }
             case "QUEUED", "RUNNING":
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     ProgressView()
                     Text(progressText).font(.subheadline).foregroundStyle(DB.ink)
                 }
@@ -243,7 +239,7 @@ struct ListingDetailView: View {
                 Text(isOwner ? "공간을 다시 촬영해 주세요." : "중개사에게 재촬영을 요청해 주세요.")
                     .font(.caption).foregroundStyle(DB.sub)
             default:
-                Text("아직 3D 공간이 없는 매물입니다. 사진으로만 제공됩니다.")
+                Text("아직 3D 공간이 없는 매물입니다. 사진만 볼 수 있습니다.")
                     .font(.subheadline).foregroundStyle(DB.sub)
             }
             if isOwner {
@@ -255,9 +251,7 @@ struct ListingDetailView: View {
                 .buttonStyle(.dbSecondary)
             }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DB.group, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func spaceSummary(_ s: SpaceResponse) -> some View {
@@ -266,12 +260,16 @@ struct ListingDetailView: View {
         let f = room.footprint                                  // 벽으로 잰 크기가 있으면 그것 (서버 값은 축에 맞춘 범위일 수 있다)
         let w = f?.width ?? d?.width ?? room.width, dp = f?.depth ?? d?.depth ?? room.depth
         let h = d?.height ?? (room.ceilingY - room.floorY)
-        return VStack(alignment: .leading, spacing: 2) {      // 'LiDAR 실측' 은 가격 위 표시에 이미 있어 여기서는 뺐다 (11.22)
-            Text(String(format: "%.2f × %.2f m", w, dp)).font(.title3.weight(.heavy)).foregroundStyle(DB.ink)
+        let counts = [("문", room.doors.count), ("창", room.windows.count), ("가구", s.objects.count)]
+            .filter { $0.1 > 0 }.map { "\($0.0) \($0.1)개" }
+        return VStack(alignment: .leading, spacing: DB.Space.xxs) {      // 'LiDAR 실측' 은 가격 위 표시에 있다
+            Text(String(format: "%.2f × %.2f m", w, dp)).font(.title3.weight(.bold)).foregroundStyle(DB.ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            Text("층고 \(Fmt.m(h)) · \(Fmt.area(f?.area ?? d?.area ?? w * dp))").font(.caption).foregroundStyle(DB.sub)
+            Text("층고 \(Fmt.m(h)), \(Fmt.area(f?.area ?? d?.area ?? w * dp))").font(.caption).foregroundStyle(DB.sub)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            Text("문 \(room.doors.count) · 창 \(room.windows.count) · 가구 \(s.objects.count)개").font(.caption).foregroundStyle(DB.sub)
+            if !counts.isEmpty {                                  // 문 0, 창 0 처럼 없는 것은 쓰지 않는다
+                Text(counts.joined(separator: ", ")).font(.caption).foregroundStyle(DB.sub)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -283,14 +281,14 @@ struct ListingDetailView: View {
     }
 
     private func agentRow(_ a: AgentSummary) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "person.crop.circle.fill").font(.system(size: 40)).foregroundStyle(DB.faint)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+        HStack(spacing: DB.Space.m) {
+            Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(DB.faint)
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                HStack(spacing: DB.Space.s) {
                     Text(a.officeName ?? a.name ?? "중개사").font(.subheadline.weight(.bold)).foregroundStyle(DB.ink)
                     if a.isVerified { VerifiedBrokerBadge() }
                 }
-                let line = [a.officeName == nil ? nil : a.name, a.phone].compactMap { $0 }.joined(separator: " · ")
+                let line = [a.officeName == nil ? nil : a.name, a.phone].compactMap { $0 }.joined(separator: ", ")
                 if !line.isEmpty { Text(line).font(.caption).foregroundStyle(DB.sub) }
                 if !a.isVerified {
                     Text("집주인 직접 등록 매물").font(.caption).foregroundStyle(DB.sub)
@@ -303,7 +301,7 @@ struct ListingDetailView: View {
     // MARK: - 하단 바
 
     private func bottomBar(_ l: Listing) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             HeartButton(listingId: l.listingId, framed: true)
             if isOwner {
                 Button(l.isSpaceReady ? "공간 다시 촬영" : "공간 촬영하기") { showCapture = true }
@@ -318,10 +316,10 @@ struct ListingDetailView: View {
                 .disabled(openingChat)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
-        .background(Color.white.shadow(.drop(color: Color.black.opacity(0.06), radius: 8, y: -2)))
+        .padding(.horizontal, DB.Space.xl)
+        .padding(.top, DB.Space.m)
+        .padding(.bottom, DB.Space.s)
+        .background(Color.white.shadow(DB.Shadow.bar.style))
     }
 
     // MARK: - 동작
@@ -383,11 +381,10 @@ struct PhotoCarousel: View {
             if uris.isEmpty {
                 ZStack {
                     DB.field
-                    VStack(spacing: 8) {
-                        Image(systemName: "photo").font(.largeTitle)
-                        Text("등록된 사진이 없습니다").font(.caption)
+                    VStack(spacing: DB.Space.s) {
+                        Image(systemName: "photo").font(.largeTitle).foregroundStyle(DB.faint)
+                        Text("등록된 사진이 없습니다").font(.caption).foregroundStyle(DB.sub)
                     }
-                    .foregroundStyle(DB.faint)
                 }
             } else {
                 TabView(selection: $index) {
@@ -399,34 +396,34 @@ struct PhotoCarousel: View {
             }
 
             // 위 · 아래 그라데이션: 투명 내비게이션 바의 버튼과 아래 칩이 사진 위에서도 보이게
-            LinearGradient(colors: [Color.black.opacity(0.35), Color.clear], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [DB.photoShade, Color.clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: 120)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
-            LinearGradient(colors: [Color.clear, Color.black.opacity(0.3)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color.clear, DB.photoShade], startPoint: .top, endPoint: .bottom)
                 .frame(height: 90)
                 .allowsHitTesting(false)
 
-            HStack(spacing: 7) {
+            HStack(spacing: DB.Space.s) {
                 if !uris.isEmpty {
-                    chip(icon: "photo", text: "사진 \(index + 1)/\(uris.count)", fill: Color.black.opacity(0.6), fg: Color.white)
+                    chip(icon: "photo", text: "사진 \(index + 1)/\(uris.count)", fill: DB.scrim, fg: Color.white)
                         .accessibilityLabel("사진 \(uris.count)장 중 \(index + 1)번째")
                 }
                 if show3D {
                     Button(action: onOpen3D) {
                         chip(icon: "cube.fill", text: "3D로 보기", fill: DB.accent, fg: Color.white)
-                            .shadow(color: DB.accent.opacity(0.45), radius: 6, y: 2)
+                            .dbShadow(.pin)
                     }
                     .buttonStyle(.plain)
                     Button(action: onOpenPlan) {
-                        chip(icon: "square.split.bottomrightquarter", text: "평면도", fill: Color.white.opacity(0.92), fg: DB.ink)
+                        chip(icon: "square.split.bottomrightquarter", text: "평면도", fill: Color.white, fg: DB.ink)
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
+            .padding(.horizontal, DB.Space.l)
+            .padding(.bottom, DB.Space.m)
         }
         .frame(height: 320)
         .frame(maxWidth: .infinity)
@@ -434,12 +431,12 @@ struct PhotoCarousel: View {
     }
 
     private func chip(icon: String, text: String, fill: Color, fg: Color) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon).font(.system(size: 12, weight: .bold))
-            Text(text).font(.footnote.weight(.bold))
+        HStack(spacing: DB.Space.xs) {
+            Image(systemName: icon).font(.caption.weight(.bold))
+            Text(text).font(.footnote.weight(.semibold))
         }
         .foregroundStyle(fg)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, DB.Space.m)
         .frame(height: 34)
         .background(fill, in: Capsule())
     }
@@ -457,22 +454,22 @@ struct ReportSheet: View {
     @State private var error: String?
     @State private var done = false
 
-    static let reasons = ["허위 매물이에요", "실제 공간과 사진·3D 가 달라요", "가격 정보가 달라요", "이미 거래된 매물이에요", "기타"]
+    static let reasons = ["허위 매물이에요", "실제 공간이 사진이나 3D 와 달라요", "가격 정보가 달라요", "이미 거래된 매물이에요", "기타"]
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: DB.Space.xl) {
+                    VStack(alignment: .leading, spacing: DB.Space.xs) {
                         Text("매물 신고").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                         Text("신고 내용은 관리자가 확인한 뒤 조치합니다.").font(.subheadline).foregroundStyle(DB.sub)
                     }
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: DB.Space.m) {
                         ForEach(Self.reasons, id: \.self) { r in
                             Button {
                                 reason = r
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(spacing: DB.Space.s) {
                                     Image(systemName: reason == r ? "largecircle.fill.circle" : "circle")
                                         .font(.title3)
                                         .foregroundStyle(reason == r ? DB.accent : DB.faint)
@@ -488,11 +485,11 @@ struct ReportSheet: View {
                         TextEditor(text: $detail)
                             .frame(minHeight: 120)
                             .scrollContentBackground(.hidden)
-                            .padding(10)
-                            .background(DB.field, in: RoundedRectangle(cornerRadius: 12))
+                            .padding(DB.Space.m)
+                            .background(DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.m))
                     }
                 }
-                .padding(24)
+                .padding(DB.Space.xxl)
             }
             .safeAreaInset(edge: .bottom) {
                 Button {
@@ -502,14 +499,14 @@ struct ReportSheet: View {
                 }
                 .buttonStyle(.dbPrimary)
                 .disabled(busy)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 8)
+                .padding(.horizontal, DB.Space.xxl)
+                .padding(.vertical, DB.Space.s)
                 .background(Color.white)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
             }
-            .alert("신고가 접수되었습니다", isPresented: $done) {
+            .alert("신고를 접수했습니다", isPresented: $done) {
                 Button("확인") { dismiss() }
             }
             .errorAlert($error)
@@ -535,34 +532,25 @@ struct ReportSheet: View {
 
 // MARK: - 상세 조각 (앱 화면 개선)
 
-/// 가격 아래 핵심 4칸: 전용 · 층 · 관리비 · 입주
+/// 가격 아래 핵심 4칸: 전용, 층, 관리비, 입주. 상자 없이 글자 크기와 정렬로 나눈다
 private struct FactGrid: View {
     let listing: Listing
 
     var body: some View {
-        HStack(spacing: 0) {
-            cell("arrow.up.left.and.arrow.down.right", "전용", listing.area.map { Fmt.areaShort($0) } ?? "-")
-            divider
-            cell("building.2", "층", Fmt.floors(listing))
-            divider
-            cell("wonsign.circle", "관리비", Fmt.feeShort(listing))
-            divider
-            cell("calendar", "입주", Fmt.available(listing.availableFrom))
+        HStack(alignment: .top, spacing: DB.Space.m) {
+            cell("전용", listing.area.map { Fmt.areaShort($0) } ?? "-")
+            cell("층", Fmt.floors(listing))
+            cell("관리비", Fmt.feeShort(listing))
+            cell("입주", Fmt.available(listing.availableFrom))
         }
-        .padding(.vertical, 10)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(DB.line))
     }
 
-    private var divider: some View { Rectangle().fill(DB.line).frame(width: 1, height: 34) }
-
-    private func cell(_ icon: String, _ label: String, _ value: String) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(DB.accent)
-            Text(label).font(.caption2).foregroundStyle(DB.sub)
-            Text(value).font(.caption.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1).minimumScaleFactor(0.7)
+    private func cell(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: DB.Space.xxs) {
+            Text(label).font(.caption).foregroundStyle(DB.sub)
+            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(DB.ink).lineLimit(1).minimumScaleFactor(0.7)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -570,17 +558,16 @@ private struct FactGrid: View {
 /// 옵션: 아이콘 + 이름 (5칸 격자)
 private struct OptionIconGrid: View {
     let keys: [String]
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 5)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: DB.Space.s, alignment: .top), count: 5)
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: DB.Space.l) {
             ForEach(keys, id: \.self) { k in
-                VStack(spacing: 5) {
+                VStack(spacing: DB.Space.xs) {
                     Image(systemName: Fmt.optionIcon(k))
-                        .font(.system(size: 19))
-                        .foregroundStyle(DB.ink.opacity(0.8))
-                        .frame(width: 46, height: 46)
-                        .background(DB.group, in: RoundedRectangle(cornerRadius: 14))
+                        .font(.title3)
+                        .foregroundStyle(DB.ink)
+                        .frame(height: 28)
                     Text(Fmt.optionLabel(k)).font(.caption).foregroundStyle(DB.ink).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .frame(maxWidth: .infinity)
@@ -625,7 +612,7 @@ struct MiniFloorPlan: View {
             }
             ctx.stroke(walls, with: .color(DB.ink), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
             // 문 · 창: 벽 위의 짧은 굵은 선
-            for (openings, color) in [(room.doors, Color.orange), (room.windows, Color(rgb: 90, 170, 230))] {
+            for (openings, color) in [(room.doors, DB.planDoor), (room.windows, DB.planWindow)] {
                 for o in openings {
                     let c = pt(o.position.x, o.position.z)
                     let a = CGFloat(o.rotation.yaw * .pi / 180)
@@ -648,7 +635,7 @@ private struct LocationPreview: View {
     let caption: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
             Map(initialPosition: .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: 900, longitudinalMeters: 900)),
                 interactionModes: []) {
                 MapCircle(center: coordinate, radius: 150)
@@ -657,9 +644,9 @@ private struct LocationPreview: View {
             }
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .frame(height: 150)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
             .allowsHitTesting(false)
-            Text(caption.isEmpty ? "정확한 위치는 중개사에게 확인하세요" : "\(caption) 부근 · 정확한 위치는 중개사에게 확인하세요")
+            Text(caption.isEmpty ? "정확한 위치는 중개사에게 확인하세요" : "\(caption) 부근이에요. 정확한 위치는 중개사에게 확인하세요")
                 .font(.caption).foregroundStyle(DB.sub)
         }
     }

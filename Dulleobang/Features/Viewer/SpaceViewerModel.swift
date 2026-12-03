@@ -61,6 +61,7 @@ struct ScenePayload: Encodable {
     let removed: [String]
     let sceneRemoved: [String]                  // 장면 파일에서 이미 빠져 있는 가구 (서버가 가구를 빼고 만든 입주 예상 PLY) → 뷰어가 다시 가리지 않는다
     let glass: [GlassPane]                      // 서버가 찾은 투명 유리 → 뷰어가 반투명 유리 상자로 그린다
+    let mirrors: [MirrorPlane]                  // 거울 → 뷰어가 평면 반사로 그린다 (AI 팀 12.03)
 }
 
 struct FurniturePayload: Encodable {
@@ -285,6 +286,13 @@ final class SpaceViewerModel: ObservableObject {
                 if isStale() { return .stale }
             }
 
+            // 거울: 응답에 없고 mirror.json 주소만 있으면 받아 온다. 못 받아도 방은 연다
+            var mirrors = space.mirrors
+            if mirrors.isEmpty, let uri = space.mirrorUri, let data = try? await AssetCache.data(for: uri) {
+                mirrors = MirrorPlane.list(from: data)
+            }
+            if isStale() { return .stale }
+
             loading = "3D 뷰어 준비 중"
             progress = nil
             let ready = await viewer.waitUntilReady()
@@ -321,7 +329,7 @@ final class SpaceViewerModel: ObservableObject {
                                                   splatUrl: splatURL, pointsUrl: pointsURL, room: RoomPayload(room),
                                                   objects: objs, removed: previewRemovedIds ?? removed,
                                                   sceneRemoved: sceneRemoved,
-                                                  glass: room.glass))
+                                                  glass: room.glass, mirrors: mirrors))
             viewer.call("setMode", mode.rawValue)
             viewer.call("setOverlay", overlay)
             sceneSentGeneration = generation
@@ -396,7 +404,7 @@ final class SpaceViewerModel: ObservableObject {
         let f = r.footprint                                     // 벽으로 잰 크기가 있으면 그것 (서버 값은 축에 맞춘 범위일 수 있다)
         let w = f?.width ?? d?.width ?? r.width, dp = f?.depth ?? d?.depth ?? r.depth, h = d?.height ?? (r.ceilingY - r.floorY)
         let area = f?.area ?? d?.area ?? w * dp
-        return String(format: "%.2f × %.2f m · 층고 %.2f m · ", w, dp, h) + Fmt.area(area)
+        return String(format: "%.2f × %.2f m, 층고 %.2f m, ", w, dp, h) + Fmt.area(area)
     }
 
     // MARK: - 이벤트
@@ -421,10 +429,10 @@ final class SpaceViewerModel: ObservableObject {
             failedGeneration = loadGeneration
             if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
                 failedMeshes.insert(cur)
-                toast = nextMesh != nil ? "방 메시를 열지 못해 다른 파일로 다시 엽니다" : "방 메시를 열지 못해 점구름으로 엽니다"
+                toast = nextMesh != nil ? "3D 방을 열지 못해 가벼운 파일로 다시 엽니다" : "3D 방을 열지 못해 점으로 된 3D 로 엽니다"
                 Task { await load(keepPlaced: !placed.isEmpty) }
             } else {
-                error = "방 메시를 열지 못했습니다" + (m.isEmpty ? "" : ": \(m)")
+                error = "3D 방을 열지 못했습니다" + (m.isEmpty ? "" : " (\(m))")
                 loading = nil
             }
         case .crashed:
@@ -438,8 +446,8 @@ final class SpaceViewerModel: ObservableObject {
             failedGeneration = loadGeneration
             if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
                 failedMeshes.insert(cur)
-                toast = nextMesh != nil ? "방 메시가 이 기기에서 너무 커서 다른 파일로 다시 엽니다"
-                                        : "방 메시가 이 기기에서 너무 커서 점구름으로 다시 엽니다"
+                toast = nextMesh != nil ? "3D 방이 이 기기에서 열기에 너무 커서 가벼운 파일로 다시 엽니다"
+                                        : "3D 방이 이 기기에서 열기에 너무 커서 점으로 된 3D 로 다시 엽니다"
             } else if crashCount >= 2 {
                 error = "3D 뷰어가 계속 멈춥니다. 이 기기에서 열기에는 3D 파일이 너무 큰 것 같아요."
                 loading = nil
@@ -579,7 +587,7 @@ final class SpaceViewerModel: ObservableObject {
                             to: placed[placed.count - 1])
             recheckAll()
         } catch {
-            self.error = "가구 모델을 내려받지 못했습니다: \(error.userMessage)"
+            self.error = "가구 모델을 내려받지 못했습니다. \(error.userMessage)"
         }
     }
 

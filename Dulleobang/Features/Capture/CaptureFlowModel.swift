@@ -136,7 +136,7 @@ final class CaptureFlowModel: ObservableObject {
             r.start()
             phase = .recording
         } catch {
-            phase = .failed("촬영 폴더를 만들 수 없습니다: \(error.localizedDescription)")
+            phase = .failed("촬영 폴더를 만들 수 없습니다. \(error.localizedDescription)")
         }
     }
 
@@ -147,7 +147,7 @@ final class CaptureFlowModel: ObservableObject {
     nonisolated static func orbitWarning(arcDeg: Int, topShots: Int, config: ObjectOrbitTracker.Config) -> StopWarning {
         var lines = ["옆에서 가구 둘레를 \(arcDeg)° 돌았고, 위에서 내려다본 사진이 \(topShots)장이에요."]
         if Double(arcDeg) < config.enoughArcDeg {
-            lines.append("폰을 낮춰(의자는 좌석 높이쯤) 옆으로 한 바퀴를 다 돌면 3D 모양이 더 정확해져요 — 위에서 내려다본 사진만으로는 모양이 틀어져요. "
+            lines.append("폰을 낮춰(의자는 좌석 높이쯤) 옆으로 한 바퀴를 다 돌면 3D 모양이 더 정확해져요. 위에서 내려다본 사진만으로는 모양이 틀어져요. "
                          + "벽에 붙어 더 못 돈다면 그대로 끝내도 돼요 (벽 쪽 깊이는 정확하지 않을 수 있어요).")
         }
         if topShots < config.topShotsWanted {
@@ -198,7 +198,7 @@ final class CaptureFlowModel: ObservableObject {
                 warnedCoverage = true
                 stopWarning = StopWarning(
                     title: "덜 찍힌 곳이 있어요",
-                    message: "벽 · 바닥 중 사진 3장 이상에 나온 곳이 \(Int((share * 100).rounded()))%예요. 덜 찍힌 곳은 3D 가 흐리거나 비어요.\n"
+                    message: "벽과 바닥 중 사진 3장 이상에 나온 곳이 \(Int((share * 100).rounded()))%예요. 덜 찍힌 곳은 3D 가 흐리거나 비어요.\n"
                         + "화면 아래 안내를 따라 조금 더 찍을까요?")
                 return
             }
@@ -212,7 +212,7 @@ final class CaptureFlowModel: ObservableObject {
                 let names = missing.prefix(4).joined(separator: ", ") + (missing.count > 4 ? " 외 \(missing.count - 4)개" : "")
                 stopWarning = StopWarning(
                     title: "전체 사진이 없는 가구가 있어요",
-                    message: "아직 전체가 한 화면에 나온 사진이 없는 가구: \(names)\n"
+                    message: "전체가 한 화면에 나온 사진이 아직 없는 가구가 있어요 (\(names)).\n"
                         + "가구를 따로 3D 로 만들려면 가구마다 전체가 한 화면에 나온 사진이 필요해요 (다른 가구에 가려지는 건 괜찮아요). "
                         + "화면 아래 안내를 따라 조금 더 찍을까요?"
                         + (wideOK ? "\n방이 좁아 물러설 수 없었다면, 끝낸 뒤 0.5× 광각으로 한 장씩 찍을 수 있어요." : ""),
@@ -250,7 +250,7 @@ final class CaptureFlowModel: ObservableObject {
             if let fresh = s.furniture.first(where: { $0.state == .done && before[$0.id] != nil && before[$0.id] != .done }) {
                 haptics.notificationOccurred(.success)
                 haptics.prepare()
-                UIAccessibility.post(notification: .announcement, argument: "\(fresh.label) 전체 사진 ✓")
+                UIAccessibility.post(notification: .announcement, argument: "\(fresh.label) 전체 사진을 찍었어요")
             } else if s.alert == nil, let tip = s.furnitureTip, tip.objectId != stats.furnitureTip?.objectId {
                 UIAccessibility.post(notification: .announcement, argument: tip.title)
             }
@@ -273,7 +273,7 @@ final class CaptureFlowModel: ObservableObject {
             var extras: [String: Data] = [:]
             var furniture: [FurnitureBox]?
             if useRoomPlan {
-                phase = .finishing("방 구조 분석 중 (RoomPlan)…")
+                phase = .finishing("방 구조를 분석하는 중…")
                 roomPlan.onFurniture = nil                      // 가구 점검은 아래 최종 상자로 다시 한다
                 roomPlan.onWalls = nil
                 roomPlan.stop()
@@ -281,7 +281,7 @@ final class CaptureFlowModel: ObservableObject {
                     extras = RoomPlanExport.files(from: room)
                     furniture = RoomPlanExport.furniture(from: room)
                 } else if let msg = roomPlan.errorMessage {
-                    notice = "RoomPlan 결과 없이 진행합니다: \(msg)"
+                    notice = "방 구조 분석 없이 진행합니다. \(msg)"
                 }
             }
             session.pause()
@@ -331,13 +331,13 @@ final class CaptureFlowModel: ObservableObject {
         } catch is CancellationError {
             // 화면을 닫음 — 업로드가 끝났다면 서버 작업은 계속된다
         } catch {
-            phase = .failed("업로드 실패: \(error.userMessage)\n촬영 파일은 기기에 남아 있어 다시 시도할 수 있습니다.")
+            phase = .failed("업로드하지 못했습니다. \(error.userMessage)\n촬영 파일은 기기에 남아 있어 다시 시도할 수 있습니다.")
         }
     }
 
     private func waitJob(_ jobId: String) async throws {
         self.jobId = jobId
-        phase = .processing("업로드 완료 · AI 처리 대기 중")
+        phase = .processing("업로드 완료, AI 처리 대기 중")
         let job = try await JobAPI.wait(jobId) { [weak self] j in
             self?.jobQueued = j.isQueued
             self?.phase = .processing(j.processingText)
@@ -357,7 +357,7 @@ final class CaptureFlowModel: ObservableObject {
             if let e = error as? APIError, e.isMissingEndpoint {
                 notice = "지금은 앱에서 작업을 취소할 수 없어요"
             } else {
-                notice = "작업을 취소하지 못했어요: \(error.userMessage)"
+                notice = "작업을 취소하지 못했어요. \(error.userMessage)"
             }
         }
     }
@@ -402,7 +402,7 @@ final class CaptureFlowModel: ObservableObject {
                 showWideStep(index + 1)
             } catch is CancellationError {
             } catch {
-                notice = "광각 사진을 찍지 못했어요: \(error.localizedDescription)"
+                notice = "광각 사진을 찍지 못했어요. \(error.localizedDescription)"
             }
         }
     }
@@ -444,7 +444,7 @@ final class CaptureFlowModel: ObservableObject {
                 try await waitJob(acc.jobId)
             } catch is CancellationError {
             } catch {
-                phase = .failed("업로드 실패: \(error.userMessage)")
+                phase = .failed("업로드하지 못했습니다. \(error.userMessage)")
             }
         }
     }

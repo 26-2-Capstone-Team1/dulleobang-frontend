@@ -48,7 +48,7 @@ struct APIError: LocalizedError {
         if let code = serverCode {
             if let text = ServerErrorText.forUser[code] { return text }
             if let text = ServerErrorText.toReport[code] { return "\(text) (\(code))" }
-            return "\(ServerErrorText.byStatus(status)) (\(code) · \(status))"
+            return "\(ServerErrorText.byStatus(status)) (\(code), \(status))"
         }
         if let m = serverMessage { return "\(m) (\(status))" }
         return "\(ServerErrorText.byStatus(status)) (\(status))"
@@ -100,7 +100,7 @@ enum ServerErrorText {
         // 중개사 인증 · 사진
         "VERIFICATION_PENDING": "이미 중개사 인증을 신청해 심사 중입니다. 결과를 기다려 주세요.",
         "INVALID_IMAGE": "사진을 읽을 수 없습니다. 다른 사진을 골라 주세요.",
-        "INVALID_IMAGE_DIMENSIONS": "사진 크기가 맞지 않습니다. 가로 640 · 세로 480픽셀 이상인 사진을 골라 주세요.",
+        "INVALID_IMAGE_DIMENSIONS": "사진 크기가 맞지 않습니다. 가로 640, 세로 480픽셀 이상인 사진을 골라 주세요.",
         "CONTENT_TYPE_MISMATCH": "사진 형식을 확인하지 못했습니다. 다른 사진을 골라 주세요.",
         "BODY_TOO_LARGE": "보내는 파일이 너무 큽니다. 사진은 한 장에 20MB까지 올릴 수 있습니다.",
         "UPLOAD_LIMIT_EXCEEDED": "올릴 수 없는 크기의 파일이 있습니다. 사진은 한 장에 20MB까지 올릴 수 있습니다.",

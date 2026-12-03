@@ -47,6 +47,12 @@ enum AssetCache {
         return ViewerAssetHandler.assetURL(name)
     }
 
+    /// 작은 JSON 파일(거울 mirror.json 등)을 같은 방식으로 받아 내용을 돌려준다
+    static func data(for uri: String) async throws -> Data {
+        let url = try await viewerURL(for: uri, defaultExt: "json")
+        return try Data(contentsOf: dir.appendingPathComponent((url as NSString).lastPathComponent))
+    }
+
     /// 기기 안의 3D 파일(파일 앱 · AirDrop 으로 받은 room.glb 등)을 캐시에 복사하고 뷰어 URL 을 돌려준다.
     /// 같은 이름 · 같은 크기의 파일은 다시 복사하지 않는다
     static func importLocal(_ file: URL) throws -> String {

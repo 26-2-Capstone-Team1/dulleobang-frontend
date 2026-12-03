@@ -21,12 +21,12 @@ private struct HomeContent: View {
     /// 데모 모드 전환 · 필터 변경 때만 다시 불러온다 (당겨서 새로고침은 따로)
     private struct LoadKey: Hashable { var demo: Bool; var filter: ListingQuery }
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: DB.Space.m, alignment: .top), count: 2)
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+                HStack(spacing: DB.Space.s) {
                     LogoView()
                     if demoMode {
                         NavigationLink(value: AppRoute.settings) { DemoBadge() }
@@ -38,43 +38,43 @@ private struct HomeContent: View {
                         Button("매물 등록") { navigate(.register) }.buttonStyle(.dbPill(filled: true))
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, DB.Space.xl)
                 SearchField(placeholder: "지역, 매물 유형 검색", text: $searchText) { search() }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
+                    .padding(.horizontal, DB.Space.xl)
+                    .padding(.top, DB.Space.l)
                 QuickFilterBar(query: $filter)          // 3D로 보기 · 월세 · 전세 · 방 종류 (아래 목록에 바로 반영)
-                    .padding(.top, 12)
+                    .padding(.top, DB.Space.m)
 
                 if !session.recent.isEmpty {
                     Text("최근 본 매물").font(.title3.weight(.bold)).foregroundStyle(DB.ink)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 24)
-                        .padding(.bottom, 10)
+                        .padding(.horizontal, DB.Space.xl)
+                        .padding(.top, DB.Space.xxl)
+                        .padding(.bottom, DB.Space.m)
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .top, spacing: DB.Space.s) {
                             ForEach(session.recent) { l in
                                 NavigationLink(value: AppRoute.listing(l.listingId)) { ListingMiniCard(listing: l) }
                                     .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, DB.Space.xl)
                     }
                 }
 
                 CompareBanner()                         // 둘러방만의 기능: 내 가구가 들어가는 방 찾기
-                    .padding(.horizontal, 20)
-                    .padding(.top, 22)
+                    .padding(.horizontal, DB.Space.xl)
+                    .padding(.top, DB.Space.xxl)
 
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: DB.Space.m) {
                     HStack {
                         Text("새로 올라온 매물").font(.title3.weight(.bold)).foregroundStyle(DB.ink)
                         Spacer()
                         FilterButton(active: filter.hasPriceLimit) { showFilter = true }
                     }
                     if loading && latest.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, DB.Space.xxxl)
                     } else if let loadError, latest.isEmpty {
-                        VStack(spacing: 10) {
+                        VStack(spacing: DB.Space.s) {
                             EmptyStateView(icon: "wifi.exclamationmark", title: "매물을 불러오지 못했습니다", message: loadError)
                             Button("다시 시도") {
                                 Task {
@@ -86,9 +86,9 @@ private struct HomeContent: View {
                             .buttonStyle(.dbPill())
                         }
                     } else if latest.isEmpty {
-                        VStack(spacing: 10) {
+                        VStack(spacing: DB.Space.s) {
                             EmptyStateView(icon: "house", title: filter.isFiltered ? "조건에 맞는 매물이 없습니다" : "등록된 매물이 없습니다",
-                                           message: filter.isFiltered ? "칩을 해제하거나 필터를 바꿔 보세요." : nil)
+                                           message: filter.isFiltered ? "고른 조건을 해제하거나 필터를 바꿔 보세요." : nil)
                             if filter.isFiltered {
                                 Button("조건 모두 해제") { filter = ListingQuery() }.buttonStyle(.dbPill())
                             }
@@ -97,11 +97,11 @@ private struct HomeContent: View {
                         grid(latest)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 26)
+                .padding(.horizontal, DB.Space.xl)
+                .padding(.top, DB.Space.xxl)
             }
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.top, DB.Space.s)
+            .padding(.bottom, DB.Space.xxl)
         }
         .scrollDismissesKeyboard(.immediately)
         .toolbar(.hidden, for: .navigationBar)
@@ -120,7 +120,7 @@ private struct HomeContent: View {
 
     /// 2열 큰 사진 카드 (♡ 는 사진 위)
     private func grid(_ items: [Listing]) -> some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: DB.Space.xl) {
             ForEach(items) { l in ListingTile(listing: l) }
         }
     }
@@ -163,19 +163,19 @@ struct SearchResultsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: DB.Space.s) {
                 SearchField(placeholder: "지역, 매물 유형 검색", text: $text) { resubmit() }
                 FilterButton(active: query.isFiltered) { showFilter = true }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            .padding(.horizontal, DB.Space.xl)
+            .padding(.vertical, DB.Space.s)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Text(loading && items.isEmpty ? "검색 중…" : "검색 결과 \(items.count)건")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DB.sub)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, DB.Space.s)
                     if let loadError, items.isEmpty {
                         EmptyStateView(icon: "wifi.exclamationmark", title: "검색하지 못했습니다", message: loadError)
                     } else if !loading && items.isEmpty {
@@ -183,11 +183,11 @@ struct SearchResultsView: View {
                                        message: "지역명을 줄이거나 필터를 초기화해 보세요.")
                     }
                     ForEach(items) { l in
-                        ListingRow(listing: l).padding(.vertical, 10)
+                        ListingRow(listing: l).padding(.vertical, DB.Space.m)
                         Divider()
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, DB.Space.xl)
             }
             .scrollDismissesKeyboard(.immediately)
         }
@@ -229,13 +229,13 @@ struct FilterButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: DB.Space.xs) {
                 Image(systemName: "slider.horizontal.3")
                 Text("필터")
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(active ? Color.white : DB.ink)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, DB.Space.l)
             .frame(height: 40)
             .background(active ? DB.accent : Color.white, in: Capsule())
             .overlay(Capsule().stroke(active ? Color.clear : DB.line))
@@ -256,7 +256,7 @@ struct FilterSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: DB.Space.xxl) {
                     FieldBlock(title: "3D 공간") {
                         FlowStack {
                             Chip(label: "전체", selected: !draft.spaceOnly) { draft.spaceOnly = false }
@@ -306,10 +306,10 @@ struct FilterSheet: View {
                         }
                     }
                 }
-                .padding(24)
+                .padding(DB.Space.xxl)
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     Button("초기화") {
                         draft.dealType = nil
                         draft.roomType = nil
@@ -325,8 +325,8 @@ struct FilterSheet: View {
                     }
                     .buttonStyle(.dbPrimary)
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 8)
+                .padding(.horizontal, DB.Space.xxl)
+                .padding(.vertical, DB.Space.s)
                 .background(Color.white)
             }
             .navigationTitle("필터")

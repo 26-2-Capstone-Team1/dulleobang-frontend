@@ -24,14 +24,14 @@ private struct ChatListContent: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            LogoView().frame(maxWidth: .infinity).padding(.top, 8)
-            SearchField(placeholder: "검색", text: $search, cornerRadius: 10)
-                .padding(.horizontal, 20)
+        VStack(spacing: DB.Space.m) {
+            LogoView().frame(maxWidth: .infinity).padding(.top, DB.Space.s)
+            SearchField(placeholder: "검색", text: $search)
+                .padding(.horizontal, DB.Space.xl)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if !loaded {
-                        ProgressView().padding(.top, 40)
+                        ProgressView().padding(.top, DB.Space.huge)
                     } else if let loadError, rooms.isEmpty {
                         EmptyStateView(icon: "wifi.exclamationmark", title: "채팅을 불러오지 못했습니다", message: loadError)
                     } else if filtered.isEmpty {
@@ -44,7 +44,7 @@ private struct ChatListContent: View {
                             .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, DB.Space.xl)
             }
             .scrollDismissesKeyboard(.immediately)
         }
@@ -89,31 +89,31 @@ struct ChatRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: DB.Space.m) {
             RemoteImage(uri: room.listing?.thumbnailUri, placeholderIcon: "house")
                 .frame(width: 76, height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 4) {
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+            VStack(alignment: .leading, spacing: DB.Space.xs) {
                 Text(room.listing.map { Self.priceText($0) } ?? (room.counterpartName ?? "채팅"))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DB.ink.opacity(0.75))
+                    .foregroundStyle(DB.ink)
                 Text(subtitle).font(.caption.weight(.medium)).foregroundStyle(DB.sub).lineLimit(1)
-                Text(room.lastMessage ?? " ").font(.caption).foregroundStyle(DB.faint).lineLimit(1)
+                Text(room.lastMessage ?? " ").font(.caption).foregroundStyle(DB.sub).lineLimit(1)
             }
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(Fmt.chatTime(room.lastMessageAt)).font(.caption2).foregroundStyle(DB.faint)
+            Spacer(minLength: DB.Space.xs)
+            VStack(alignment: .trailing, spacing: DB.Space.xs) {
+                Text(Fmt.chatTime(room.lastMessageAt)).font(.caption2).foregroundStyle(DB.sub)
                 if let n = room.unreadCount, n > 0 {
                     Text("\(n)")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, DB.Space.s)
+                        .padding(.vertical, DB.Space.xs)
                         .background(DB.accent, in: Capsule())
                 }
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, DB.Space.m)
         .contentShape(Rectangle())
     }
 
@@ -121,7 +121,7 @@ struct ChatRow: View {
         let place = room.listing?.location.map { Fmt.shortLocation($0) } ?? ""
         let type = Fmt.roomType(room.listing?.roomType)
         let parts = [place, type].filter { !$0.isEmpty }
-        return parts.isEmpty ? (room.counterpartName ?? "") : parts.joined(separator: " · ")
+        return parts.isEmpty ? (room.counterpartName ?? "") : parts.joined(separator: ", ")
     }
 }
 
@@ -153,11 +153,11 @@ struct ChatRoomView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 12) {
+                LazyVStack(spacing: DB.Space.m) {
                     if loaded && allMessages.isEmpty {
                         Text("궁금한 점을 중개사에게 물어보세요.\n예: 현장과 같은 구조인지 확인해도 될까요?")
                             .font(.footnote).foregroundStyle(DB.sub).multilineTextAlignment(.center)
-                            .padding(.top, 40)
+                            .padding(.top, DB.Space.huge)
                     }
                     ForEach(ChatTimeline.items(allMessages)) { item in
                         switch item {
@@ -165,17 +165,17 @@ struct ChatRoomView: View {
                             Text(label)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(DB.sub)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, DB.Space.m)
+                                .padding(.vertical, DB.Space.xs)
                                 .background(DB.field, in: Capsule())
-                                .padding(.vertical, 4)
+                                .padding(.vertical, DB.Space.xs)
                         case .message(let m, let time):
                             MessageBubble(message: m, mine: isMine(m), time: time).id(m.id)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, DB.Space.l)
+                .padding(.vertical, DB.Space.m)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
@@ -210,14 +210,14 @@ struct ChatRoomView: View {
     /// 대화 위에 고정한 매물 카드: 사진 · 가격 · 방 정보 · [3D 보기] [매물 보기]
     @ViewBuilder private var pinnedCard: some View {
         if let l = detail?.listing {
-            HStack(spacing: 12) {
+            HStack(spacing: DB.Space.m) {
                 RemoteImage(uri: l.thumbnailUri ?? listing?.coverUri, placeholderIcon: "house")
                     .frame(width: 60, height: 60)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(ChatRow.priceText(l)).font(.subheadline.weight(.heavy)).foregroundStyle(DB.ink)
+                    .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                    Text(ChatRow.priceText(l)).font(.subheadline.weight(.bold)).foregroundStyle(DB.ink)
                     Text(pinnedFacts(l).ifEmpty(" ")).font(.caption).foregroundStyle(DB.sub).lineLimit(1)
-                    HStack(spacing: 6) {
+                    HStack(spacing: DB.Space.xs) {
                         if let full = listing, full.isSpaceReady {
                             Button {
                                 viewer = ViewerRoute(listing: full)
@@ -231,12 +231,12 @@ struct ChatRoomView: View {
                                 .buttonStyle(.dbPill())
                         }
                     }
-                    .padding(.top, 3)
+                    .padding(.top, DB.Space.xs)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, DB.Space.l)
+            .padding(.vertical, DB.Space.m)
             .background(DB.group)
             .overlay(alignment: .bottom) { Rectangle().fill(DB.line).frame(height: 1) }
         }
@@ -249,7 +249,7 @@ struct ChatRoomView: View {
         parts.append(Fmt.roomType(l.roomType))
         if let f = l.floor { parts.append(Fmt.floorLabel(f)) }
         if let fee = listing?.maintenanceFee { parts.append(fee == 0 ? "관리비 없음" : "관리비 \(fee)만") }
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// 이 매물을 올린 사람(중개사 · 집주인)이 보는 채팅이면 질문 칩을 숨긴다
@@ -269,45 +269,45 @@ struct ChatRoomView: View {
     }
 
     private var inputBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DB.Space.s) {
             if !isListingOwner && text.isEmpty && !isReadOnly {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: DB.Space.xs) {
                         ForEach(Self.quickQuestions, id: \.self) { q in
                             Button { text = q } label: {
                                 Text(q)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(DB.accent)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, DB.Space.m)
+                                    .padding(.vertical, DB.Space.s)
                                     .background(DB.accentSoft, in: Capsule())
                                     .overlay(Capsule().stroke(DB.accentLine))
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, DB.Space.m)
                 }
             }
             if isReadOnly {
                 Label("매물이 내려가 더 이상 메시지를 보낼 수 없습니다", systemImage: "lock.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DB.sub)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, DB.Space.m)
             } else if tooLong {
                 Text("메시지는 \(Self.maxMessage)자까지 보낼 수 있습니다")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DB.danger)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, DB.Space.m)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: DB.Space.s) {
                 TextField(isReadOnly ? "보낼 수 없는 채팅입니다" : "메시지 보내기", text: $text, axis: .vertical)
                     .lineLimit(1...4)
                     .disabled(isReadOnly)
                     .font(.subheadline)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(DB.field, in: RoundedRectangle(cornerRadius: 18))
+                    .padding(.horizontal, DB.Space.l)
+                    .padding(.vertical, DB.Space.s)
+                    .background(DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.l))
 
                 Button {
                     Task { await send() }
@@ -315,16 +315,16 @@ struct ChatRoomView: View {
                     Text("전송")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, DB.Space.l)
                         .frame(height: 34)
-                        .background(canSend ? DB.accent : DB.accent.opacity(0.35), in: Capsule())
+                        .background(canSend ? DB.accent : DB.accentLine, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, DB.Space.m)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, DB.Space.s)
         .background(Color.white)
     }
 
@@ -372,34 +372,34 @@ struct MessageBubble: View {
     var time: String? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: DB.Space.s) {
             if !mine {
                 Image(systemName: "person.crop.circle.fill")
-                    .font(.system(size: 30))
+                    .font(.title)
                     .foregroundStyle(DB.faint)
             }
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: DB.Space.xs) {
                 if mine {
-                    Spacer(minLength: 50)
+                    Spacer(minLength: DB.Space.huge)
                     if let time { timeLabel(time) }
                 }
                 Text(message.message)
                     .font(.subheadline)
                     .foregroundStyle(mine ? Color.white : DB.ink)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(mine ? DB.accent : DB.field, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, DB.Space.m)
+                    .padding(.vertical, DB.Space.s)
+                    .background(mine ? DB.accent : DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.m))
                     .opacity(message.messageId.hasPrefix("local-") ? 0.6 : 1)
                 if !mine {
                     if let time { timeLabel(time) }
-                    Spacer(minLength: 50)
+                    Spacer(minLength: DB.Space.huge)
                 }
             }
         }
     }
 
     private func timeLabel(_ t: String) -> some View {
-        Text(t).font(.caption2).foregroundStyle(DB.faint).fixedSize()
+        Text(t).font(.caption2).foregroundStyle(DB.sub).fixedSize()
     }
 }
 

@@ -54,10 +54,10 @@ struct ObjectOwnershipView: View {
             List {
                 Section {
                     ForEach($objects) { $obj in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: DB.Space.s) {
+                            HStack(spacing: DB.Space.m) {
                                 ObjectShotThumb(image: shots.images[obj.objectId]) { showZoom(obj) }
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                                     Text(name(obj)).font(.subheadline.weight(.semibold))
                                     Text(Fmt.dims(obj.dimensions)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
@@ -65,13 +65,10 @@ struct ObjectOwnershipView: View {
                             }
                             if obj.isFixture {
                                 // 서버가 뺄 수 없다고 정한 가구(고정 설비): 무엇으로 정해도 남으므로 고르지 못하게 고정한다
-                                Label("고정 설비 · 입주할 때도 그대로 남아요", systemImage: "lock.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                Label("고정 설비라 입주할 때도 그대로 남아요", systemImage: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(DB.sub)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                             } else {
                                 Picker("구분", selection: $obj.ownershipType) {
                                     Text("미분류").tag(String?.none)
@@ -83,7 +80,7 @@ struct ObjectOwnershipView: View {
                                 .onChange(of: obj.ownershipType) { _, new in onPreview(obj.objectId, new) }
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, DB.Space.xs)
                     }
                 } header: {
                     Text("인식된 가구 \(objects.count)개")
@@ -110,7 +107,7 @@ struct ObjectOwnershipView: View {
                     }
                     .disabled(saving)
                     if unclassified > 0 {
-                        Text("미분류 \(unclassified)개는 아무도 뺄 수 없습니다").font(.caption).foregroundStyle(.orange)
+                        Text("미분류 \(unclassified)개는 아무도 뺄 수 없습니다").font(.caption).foregroundStyle(DB.warning)
                     }
                 }
             }
@@ -203,9 +200,9 @@ struct FurnitureRemovalView: View {
                 } else {
                     Section {
                         ForEach(removable) { o in
-                            HStack(spacing: 12) {
+                            HStack(spacing: DB.Space.m) {
                                 ObjectShotThumb(image: shots.images[o.objectId]) { showZoom(o) }     // 사진을 누르면 크게
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                                     Text(name(o)).font(.subheadline.weight(.semibold))
                                     Text(Fmt.dims(o.dimensions)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
@@ -227,7 +224,7 @@ struct FurnitureRemovalView: View {
                 if !staying.isEmpty {
                     Section {
                         ForEach(staying) { o in
-                            HStack(spacing: 12) {
+                            HStack(spacing: DB.Space.m) {
                                 ObjectShotThumb(image: shots.images[o.objectId], width: 56) { showZoom(o) }
                                 Text(name(o)).font(.subheadline)
                                 Spacer()
@@ -276,7 +273,7 @@ struct ObjectShotThumb: View {
 
     var body: some View {
         ZStack {
-            Color.secondary.opacity(0.15)
+            DB.field
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
@@ -284,8 +281,8 @@ struct ObjectShotThumb: View {
             }
         }
         .frame(width: width, height: width * 0.75)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+        .contentShape(RoundedRectangle(cornerRadius: DB.Radius.s))
         .onTapGesture { if image != nil { onTap?() } }
         .accessibilityElement()
         .accessibilityLabel(image == nil ? "가구 사진 준비 중" : "가구 위치 사진, 누르면 크게 보기")
@@ -299,11 +296,11 @@ struct ObjectShotZoomView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: DB.Space.m) {
                 Image(uiImage: zoom.image)
                     .resizable()
                     .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
                 Text("노란 상자가 이 가구입니다. 3D 방 안에서 이 가구 쪽을 비춘 그림이에요.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

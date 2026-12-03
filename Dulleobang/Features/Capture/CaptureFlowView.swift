@@ -8,6 +8,7 @@ struct CaptureFlowView: View {
     private let onCaptured: ((CapturedSpace) -> Void)?
     @State private var confirmCancelJob = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(target: CaptureFlowModel.Target, onFinish: @escaping () -> Void = {},
          onCaptured: ((CapturedSpace) -> Void)? = nil) {
@@ -26,7 +27,7 @@ struct CaptureFlowView: View {
                                onSkipAll: { model.skipAllWide() })
             }
 
-            VStack(spacing: 12) {
+            VStack(spacing: DB.Space.m) {
                 topBar
                 if model.phase == .recording, !model.stats.furniture.isEmpty {
                     FurnitureChecklist(chips: model.stats.furniture)
@@ -79,47 +80,47 @@ struct CaptureFlowView: View {
     private var title: String {
         if case .wideShot = model.phase { return "0.5× 광각 사진" }
         switch model.target {
-        case .listing: return model.useRoomPlan ? "방 촬영 · RoomPlan" : "방 촬영"
+        case .listing: return model.useRoomPlan ? "방 촬영 (RoomPlan)" : "방 촬영"
         case .furniture: return "가구 촬영"
         case .localOnly(let k): return k == .room ? "오프라인 방 촬영" : "오프라인 가구 촬영"
-        case .deferred(let k): return k == .room ? (model.useRoomPlan ? "공간 촬영 · RoomPlan" : "공간 촬영") : "가구 촬영"
+        case .deferred(let k): return k == .room ? (model.useRoomPlan ? "공간 촬영 (RoomPlan)" : "공간 촬영") : "가구 촬영"
         }
     }
 
     private var topBar: some View {
         HStack {
             Button { close() } label: {
-                Image(systemName: "xmark").font(.headline).padding(10).background(.ultraThinMaterial, in: Circle())
+                Image(systemName: "xmark").font(.headline).padding(DB.Space.m).background(.ultraThinMaterial, in: Circle())
             }
             Spacer()
             Text(title).font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12).padding(.vertical, 6).background(.ultraThinMaterial, in: Capsule())
+                .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s).background(.ultraThinMaterial, in: Capsule())
             Spacer()
             if model.phase == .recording, model.stats.torchAvailable {     // 손전등 (어두우면 앱이 켬 · 눌러서 켜고 끔)
                 Button { model.toggleTorch() } label: {
                     Image(systemName: model.stats.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
                         .font(.headline)
-                        .foregroundStyle(model.stats.torchOn ? Color.yellow : Color.primary)
-                        .frame(width: 40, height: 40)
+                        .foregroundStyle(model.stats.torchOn ? DB.warning : Color.primary)
+                        .frame(width: DB.minTap, height: DB.minTap)
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .accessibilityLabel(model.stats.torchOn ? "손전등 끄기" : "손전등 켜기")
             } else {
-                Color.clear.frame(width: 40, height: 40)
+                Color.clear.frame(width: DB.minTap, height: DB.minTap)
             }
         }
     }
 
     private var controls: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: DB.Space.m) {
             if model.phase == .recording, let alert = model.stats.alert {
                 CaptureAlertBanner(alert: alert)
                     .id(alert)                                            // 종류가 바뀌면 다시 나타나는 애니메이션
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if model.phase == .recording, let tip = model.stats.furnitureTip {
                 FurnitureTipBanner(tip: tip)                              // 경고가 없을 때만: 아직 전체 사진이 없는 가구
                     .id(tip.objectId)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
 
             if model.phase == .ready { PreScanChecklist(kind: model.kind) }   // 촬영 전 확인 (시작 전 화면만)
@@ -128,42 +129,42 @@ struct CaptureFlowView: View {
             } else if let text = model.phase == .ready ? readyHint : model.stats.hint {
                 Text(text)
                     .font(.callout).multilineTextAlignment(.center)
-                    .padding(12).frame(maxWidth: .infinity)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(DB.Space.m).frame(maxWidth: .infinity)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
             }
 
             if model.phase == .recording {
-                HStack(spacing: 16) {
+                HStack(spacing: DB.Space.l) {
                     Label(Self.keptText(model.stats.kept, kind: model.kind), systemImage: "photo.stack")
                     Label(String(format: "%.1f m", model.stats.spanM), systemImage: "figure.walk")
                         .accessibilityLabel("이동 범위 \(String(format: "%.1f", model.stats.spanM)) 미터")
                     if let floor = model.stats.floorCoverage {
                         Label("바닥 \(Int((floor * 100).rounded()))%", systemImage: "square.bottomhalf.filled")
-                            .foregroundStyle(floor < CaptureCoach.Config().floorAlertBelow ? Color.orange : Color.primary)
+                            .foregroundStyle(floor < CaptureCoach.Config().floorAlertBelow ? DB.warning : Color.primary)
                             .accessibilityLabel("걸어온 길 중 바닥을 찍은 곳 \(Int((floor * 100).rounded()))퍼센트")
                     } else {
-                        Label(model.stats.hasDepth ? "깊이 ✓" : "깊이 없음", systemImage: "sensor.tag.radiowaves.forward")
+                        Label(model.stats.hasDepth ? "깊이 있음" : "깊이 없음", systemImage: "sensor.tag.radiowaves.forward")
                     }
                     if let ceiling = model.stats.ceilingCoverage {            // 첫 바퀴를 마친 뒤부터 (LiDAR 기기만)
                         Label("천장 \(Int((ceiling * 100).rounded()))%", systemImage: "square.tophalf.filled")
-                            .foregroundStyle(model.stats.ceilingLow ? Color.orange : Color.primary)
+                            .foregroundStyle(model.stats.ceilingLow ? DB.warning : Color.primary)
                             .accessibilityLabel("걸어온 길 위의 천장을 찍은 곳 \(Int((ceiling * 100).rounded()))퍼센트")
                     }
                     if let surface = model.stats.surfaceCoverage {                // 벽 · 바닥 중 사진 3장 이상에 나온 곳 (RoomPlan)
                         Label("전체 \(Int((surface * 100).rounded()))%", systemImage: "square.grid.3x3")
-                            .foregroundStyle(model.stats.surfaceLow ? Color.orange : Color.primary)
+                            .foregroundStyle(model.stats.surfaceLow ? DB.warning : Color.primary)
                             .accessibilityLabel("벽과 바닥 중 사진 세 장 이상에 나온 곳 \(Int((surface * 100).rounded()))퍼센트")
                     }
                     Circle().fill(trackingColor).frame(width: 10, height: 10)
                 }
                 .font(.caption.monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.75)                         // 항목이 늘어도 좁은 화면에서 줄바꿈 없이 줄어들게
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s)
                 .background(.ultraThinMaterial, in: Capsule())
             }
 
             ZStack {
-                Circle().stroke(.white.opacity(0.25), lineWidth: 6)
+                Circle().stroke(DB.nightFill, lineWidth: 6)
                 Circle().trim(from: 0, to: model.stats.coverage)
                     .stroke(.green, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                     .rotationEffect(.degrees(-90))
@@ -172,7 +173,7 @@ struct CaptureFlowView: View {
                 } label: {
                     Group {
                         if model.phase == .ready { Circle().fill(.red) }
-                        else { RoundedRectangle(cornerRadius: 6).fill(.red).padding(14) }
+                        else { RoundedRectangle(cornerRadius: DB.Radius.s).fill(.red).padding(DB.Space.l) }
                     }
                     .frame(width: 62, height: 62)
                 }
@@ -184,10 +185,10 @@ struct CaptureFlowView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.stats.furnitureTip)
     }
 
-    /// 촬영 중 사진 수. 가구는 서버 한도(300장)를 넘으면 '312→300장' — 끝낼 때 고르게 솎아 300장만 보낸다
+    /// 촬영 중 사진 수. 가구는 서버 한도(300장)를 넘으면 '312장 중 300장'. 끝낼 때 고르게 솎아 300장만 보낸다
     nonisolated static func keptText(_ kept: Int, kind: CaptureKind) -> String {
         let cap = AppConfig.shared.furnitureMaxFrames
-        return kind == .furniture && kept > cap ? "\(kept)→\(cap)장" : "\(kept)장"
+        return kind == .furniture && kept > cap ? "\(kept)장 중 \(cap)장" : "\(kept)장"
     }
 
     /// 시작 전 화면의 한 줄. 위 '촬영 전 확인' 과 같은 말은 적지 않는다 (가구 촬영은 그래서 없다, 11.22)
@@ -195,8 +196,8 @@ struct CaptureFlowView: View {
         switch model.kind {
         case .room:
             return model.useRoomPlan
-                ? "가구는 하나씩 전체가 한 화면에 들어오게도 찍어 주세요 (위 목록이 ✓ 로 바뀌어요)"
-                : "창문 · 문 · 구석이 모두 보이게 찍어 주세요"
+                ? "가구는 하나씩 전체가 한 화면에 들어오게도 찍어 주세요 (다 찍은 가구는 위 목록에 체크 표시가 생겨요)"
+                : "창문, 문, 구석이 모두 보이게 찍어 주세요"
         case .furniture:
             return nil
         }
@@ -204,9 +205,9 @@ struct CaptureFlowView: View {
 
     private var trackingColor: Color {
         switch model.stats.tracking {
-        case .normal: return .green
-        case .limited: return .yellow
-        case .none: return .red
+        case .normal: return DB.success
+        case .limited: return DB.warning
+        case .none: return DB.danger
         }
     }
 
@@ -216,15 +217,15 @@ struct CaptureFlowView: View {
         case .ready, .recording, .wideShot:
             return nil
         case .finishing(let msg):
-            content = AnyView(VStack(spacing: 12) { ProgressView(); Text(msg) })
+            content = AnyView(VStack(spacing: DB.Space.m) { ProgressView(); Text(msg) })
         case .uploading(let p):
-            content = AnyView(VStack(spacing: 12) {
+            content = AnyView(VStack(spacing: DB.Space.m) {
                 Text("업로드 중")
                 ProgressView(value: p).frame(width: 220)
                 Text("\(Int(p * 100))%").font(.caption.monospacedDigit())
             })
         case .processing(let msg):
-            content = AnyView(VStack(spacing: 12) {
+            content = AnyView(VStack(spacing: DB.Space.m) {
                 ProgressView()
                 Text(msg).multilineTextAlignment(.center)
                 Text(model.jobQueued
@@ -239,17 +240,17 @@ struct CaptureFlowView: View {
                 }
             })
         case .done:
-            content = AnyView(VStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(.green)
+            content = AnyView(VStack(spacing: DB.Space.m) {
+                Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(DB.success)
                 Text(model.kind == .room ? "3D 공간이 준비되었습니다" : "3D 가구가 준비되었습니다")
                 jobIdLine
                 Button("완료") { close() }.buttonStyle(.borderedProminent)
             })
         case .captured(let c):
-            content = AnyView(VStack(spacing: 12) {
+            content = AnyView(VStack(spacing: DB.Space.m) {
                 Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(DB.accent)
                 Text("촬영을 마쳤습니다").font(.headline)
-                Text("\(c.frameCount)장 · \(String(format: "%.0f", c.sizeMB)) MB\n깊이 \(c.hasDepth ? "✓" : "없음") · 방 구조 \(c.hasRoomPlan ? "✓" : "없음")")
+                Text("\(c.frameCount)장, \(String(format: "%.0f", c.sizeMB)) MB\n깊이 \(c.hasDepth ? "있음" : "없음"), 방 구조 \(c.hasRoomPlan ? "있음" : "없음")")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("이 촬영본 사용") {
                     onCaptured?(c)
@@ -259,18 +260,18 @@ struct CaptureFlowView: View {
                 Button("다시 촬영") { model.retry() }.buttonStyle(.bordered)
             })
         case .share(let url):
-            content = AnyView(VStack(spacing: 12) {
+            content = AnyView(VStack(spacing: DB.Space.m) {
                 Image(systemName: "doc.zipper").font(.largeTitle)
-                Text("capture.zip 생성 완료 · \(String(format: "%.0f", CapturePackager.sizeMB(url))) MB")
-                Text("AirDrop 으로 노트북에 보내 AI 팀원에게 전달하세요.\n파일 앱 › 나의 iPhone › 둘러방 › captures 에도 남아 있습니다.")
+                Text("capture.zip 을 만들었어요 (\(String(format: "%.0f", CapturePackager.sizeMB(url))) MB)")
+                Text("AirDrop 으로 노트북에 보내 AI 팀원에게 전달하세요.\n파일 앱의 ‘나의 iPhone/둘러방/captures’ 폴더에도 남아 있습니다.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 ShareLink(item: url) { Label("공유 / AirDrop", systemImage: "square.and.arrow.up") }
                     .buttonStyle(.borderedProminent)
                 Button("닫기") { close() }
             })
         case .failed(let msg):
-            content = AnyView(VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
+            content = AnyView(VStack(spacing: DB.Space.m) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(DB.warning)
                 Text(msg).multilineTextAlignment(.center)
                 jobIdLine
                 HStack {
@@ -282,9 +283,9 @@ struct CaptureFlowView: View {
         }
         return AnyView(
             ZStack {
-                Color.black.opacity(0.55).ignoresSafeArea()
-                content.padding(24).frame(maxWidth: 340)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                DB.scrim.ignoresSafeArea()
+                content.padding(DB.Space.xxl).frame(maxWidth: 340)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.l))
             }
         )
     }
@@ -292,7 +293,7 @@ struct CaptureFlowView: View {
     /// 업로드 뒤 받은 AI 작업 번호 (길게 눌러 선택 · 복사 버튼). 백엔드에 처리 상태를 물을 때 쓴다
     @ViewBuilder private var jobIdLine: some View {
         if let id = model.jobId {
-            HStack(spacing: 6) {
+            HStack(spacing: DB.Space.xs) {
                 Text("작업 번호 \(id)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 Button { UIPasteboard.general.string = id } label: { Image(systemName: "doc.on.doc") }
                     .font(.caption)
@@ -318,21 +319,21 @@ private struct CaptureAlertBanner: View {
     let alert: CaptureAlert
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             Image(systemName: alert.icon)
                 .font(.title2.weight(.semibold))
                 .frame(width: 32)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 Text(alert.title).font(.headline)
                 Text(alert.detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .foregroundStyle(.white)
-        .padding(14)
+        .padding(DB.Space.l)
         .frame(maxWidth: .infinity)
-        .background((alert.isSevere ? Color.red : Color.orange).opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+        .background(alert.isSevere ? DB.dangerFill : DB.warningFill, in: RoundedRectangle(cornerRadius: DB.Radius.l))
+        .dbShadow(.card)
         .accessibilityElement(children: .combine)
     }
 }
@@ -344,15 +345,15 @@ private struct FurnitureChecklist: View {
     var body: some View {
         let done = chips.filter { $0.state != .pending }.count
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: DB.Space.xs) {
                 Text("가구 \(done)/\(chips.count)")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(done == chips.count ? Color.green.opacity(0.85) : Color.black.opacity(0.45), in: Capsule())
+                    .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s)
+                    .background(done == chips.count ? DB.accent : DB.scrim, in: Capsule())
                     .accessibilityLabel("가구 \(chips.count)개 중 \(done)개 전체 사진 있음")
                 ForEach(chips) { chip in
-                    HStack(spacing: 4) {
+                    HStack(spacing: DB.Space.xs) {
                         Image(systemName: chip.symbol)
                         Text(chip.label)
                         Image(systemName: icon(chip.state)).foregroundStyle(color(chip.state))
@@ -361,7 +362,7 @@ private struct FurnitureChecklist: View {
                         }
                     }
                     .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s)
                     .background(.ultraThinMaterial, in: Capsule())
                     .opacity(chip.state == .pending ? 0.8 : 1)
                     .accessibilityElement(children: .ignore)
@@ -369,7 +370,7 @@ private struct FurnitureChecklist: View {
                         + (chip.state == .done && chip.views > 0 ? ", \(chip.views)방향에서 찍음" : ""))
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, DB.Space.xxs)
         }
         .animation(.easeInOut(duration: 0.25), value: chips)
     }
@@ -404,21 +405,21 @@ private struct FurnitureTipBanner: View {
     let tip: FurnitureTip
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             Image(systemName: tip.icon)
                 .font(.title2.weight(.semibold))
                 .frame(width: 32)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 Text(tip.title).font(.headline)
                 Text(tip.detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .foregroundStyle(.white)
-        .padding(14)
+        .padding(DB.Space.l)
         .frame(maxWidth: .infinity)
-        .background(DB.accent.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+        .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+        .dbShadow(.card)
         .accessibilityElement(children: .combine)
     }
 }
@@ -440,8 +441,8 @@ private struct WideShotScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             UltraWidePreview(session: session).ignoresSafeArea()
-            VStack(spacing: 14) {
-                VStack(spacing: 4) {
+            VStack(spacing: DB.Space.m) {
+                VStack(spacing: DB.Space.xs) {
                     Text("0.5× 광각 \(step.index + 1)/\(step.total)").font(.caption.weight(.bold).monospacedDigit())
                     Text(step.alsoCount > 0 ? "\(step.label) (같은 모양 \(step.alsoCount)개도 이 사진으로)" : step.label)
                         .font(.headline)
@@ -449,10 +450,10 @@ private struct WideShotScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(.white)
-                .padding(14)
+                .padding(DB.Space.l)
                 .frame(maxWidth: .infinity)
-                .background(DB.accent.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
-                .padding(.top, 56)                                        // 위쪽 닫기 버튼 · 제목 아래
+                .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+                .padding(.top, DB.minTap + DB.Space.m)                    // 위쪽 닫기 버튼과 제목 아래
                 Spacer()
                 HStack {
                     Button("모두 건너뛰기", action: onSkipAll)
@@ -462,7 +463,7 @@ private struct WideShotScreen: View {
                     Button(action: onShoot) {
                         ZStack {
                             Circle().stroke(.white, lineWidth: 5).frame(width: 78, height: 78)
-                            Circle().fill(busy ? Color.gray : Color.white).frame(width: 64, height: 64)
+                            Circle().fill(busy ? DB.faint : Color.white).frame(width: 64, height: 64)
                         }
                     }
                     .disabled(busy)
@@ -473,7 +474,7 @@ private struct WideShotScreen: View {
                         .frame(width: 96)
                 }
                 .foregroundStyle(.white)
-                .padding(.bottom, 24)
+                .padding(.bottom, DB.Space.xxl)
             }
             .padding(.horizontal)
         }
@@ -494,27 +495,27 @@ struct PreScanChecklist: View {
         switch kind {
         case .room:
             // AI 팀 11.30: 쪼그려 찍은 사진 · 책상 밑 사진이 밝기 어긋남과 바닥의 주황 반사를 만들고, 빨리 걸으면 저장하려던 사진의 43 % 가 흔들려 버려졌다
-            return [Item(icon: "figure.walk", text: "선 자세로 천천히 걸으며 방 전체를 한 바퀴 · 욕실 · 주방 같은 좁은 곳도 한 번씩"),
-                    Item(icon: "figure.stand", text: "쪼그려 앉거나 책상 밑은 찍지 않아도 돼요 · 다른 사람은 화면 밖으로"),
-                    Item(icon: "lightbulb.fill", text: "(가능하면) 불 켜기")]
+            return [Item(icon: "figure.walk", text: "선 자세로 천천히 걸으며 방 전체를 한 바퀴 돌아요. 욕실이나 주방 같은 좁은 곳도 한 번씩 찍어요"),
+                    Item(icon: "figure.stand", text: "쪼그려 앉거나 책상 밑은 찍지 않아도 돼요. 다른 사람은 화면 밖으로 비켜 달라고 해 주세요"),
+                    Item(icon: "lightbulb.fill", text: "가능하면 불을 켜 주세요")]
         case .furniture:
             // AI 팀 11.30: 위에서 내려다보기만 하면 모양이 틀어진다 → 옆(좌석 높이)에서 한 바퀴가 먼저. 가구 위 물건 · 촬영 중 가구 이동은 실패 원인
-            return [Item(icon: "figure.walk", text: "1~2 m 떨어져 옆에서(의자는 좌석 높이쯤) 천천히 한 바퀴 → 그다음 위에서 내려다보기"),
-                    Item(icon: "shippingbox", text: "가구 위 물건은 치우고, 찍는 동안 가구는 옮기지 않기 (사람이 돌기)"),
-                    Item(icon: "lightbulb.fill", text: "다른 가구가 가리지 않는 넓은 곳에서 · (가능하면) 불 켜기")]
+            return [Item(icon: "figure.walk", text: "1~2 m 떨어져 옆에서(의자는 좌석 높이쯤) 천천히 한 바퀴 돈 다음, 위에서 내려다보며 찍어요"),
+                    Item(icon: "shippingbox", text: "가구 위 물건은 치우고 찍는 동안 가구를 옮기지 않아요. 사람이 돌기만 해요"),
+                    Item(icon: "lightbulb.fill", text: "다른 가구가 가리지 않는 넓은 곳에서 찍고, 가능하면 불을 켜 주세요")]
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DB.Space.xs) {
             Text("촬영 전 확인").font(.caption.weight(.semibold))
             ForEach(Self.items(for: kind)) { item in
                 Label(item.text, systemImage: item.icon).font(.caption)
             }
         }
-        .padding(12)
+        .padding(DB.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         .accessibilityElement(children: .combine)
     }
 }
@@ -540,10 +541,10 @@ private struct CoverageMiniMap: View {
     let share: Double?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DB.Space.xs) {
             HStack {
                 Text("촬영 지도").font(.caption2.weight(.bold))
-                Spacer(minLength: 4)
+                Spacer(minLength: DB.Space.xs)
                 if let share {
                     Text("\(Int((share * 100).rounded()))%").font(.caption2.weight(.bold).monospacedDigit())
                 }
@@ -551,9 +552,9 @@ private struct CoverageMiniMap: View {
             Canvas { context, size in draw(&context, size: size) }
                 .frame(width: 124, height: 124)
         }
-        .padding(8)
+        .padding(DB.Space.s)
         .frame(width: 140)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenLabel)
     }
@@ -571,7 +572,7 @@ private struct CoverageMiniMap: View {
             var floor = Path()
             floor.addLines(map.floor.map(project))
             floor.closeSubpath()
-            context.fill(floor, with: .color(.white.opacity(0.12)))
+            context.fill(floor, with: .color(DB.nightFill))
         }
         for point in map.floorGaps {
             let c = project(point)
@@ -590,15 +591,15 @@ private struct CoverageMiniMap: View {
             var path = Path()
             path.move(to: me)
             path.addLine(to: g)
-            context.stroke(path, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+            context.stroke(path, with: .color(DB.nightSub), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
             context.stroke(Path(ellipseIn: CGRect(x: g.x - 8, y: g.y - 8, width: 16, height: 16)), with: .color(.orange), lineWidth: 2.5)
         }
         var cone = Path()                                                   // 바라보는 방향 (지도에서는 늘 위쪽)
         cone.addLines([me, CGPoint(x: me.x - 11, y: me.y - 22), CGPoint(x: me.x + 11, y: me.y - 22)])
         cone.closeSubpath()
-        context.fill(cone, with: .color(.blue.opacity(0.35)))
+        context.fill(cone, with: .color(DB.here.opacity(0.35)))
         let dot = Path(ellipseIn: CGRect(x: me.x - 5, y: me.y - 5, width: 10, height: 10))
-        context.fill(dot, with: .color(.blue))
+        context.fill(dot, with: .color(DB.here))
         context.stroke(dot, with: .color(.white), lineWidth: 2)
     }
 }
@@ -608,22 +609,22 @@ private struct CoverageGapBanner: View {
     let info: CoverageGapInfo
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             Image(systemName: info.near ? "arrow.down.to.line" : "arrow.up")   // 발밑이면 '아래로 기울이기'
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
                 .rotationEffect(.degrees(info.near ? 0 : info.bearingDeg))
                 .frame(width: 44, height: 44)
-                .background(Color.orange, in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
+                .background(DB.warningFill, in: Circle())
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 Text(info.title).font(.headline)
                 Text(info.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(DB.Space.m)
         .frame(maxWidth: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         .accessibilityElement(children: .combine)
     }
 }
@@ -662,7 +663,7 @@ final class SavedCaptureUploader: ObservableObject {
                     Task { @MainActor in self?.phase = .uploading(p) }
                 }
                 self.jobId = acc.jobId
-                self.phase = .processing("업로드 완료 · AI 처리 대기 중")
+                self.phase = .processing("업로드 완료, AI 처리 대기 중")
                 let job = try await JobAPI.wait(acc.jobId) { [weak self] j in
                     self?.phase = .processing("AI 처리 중" + (j.percent.map { " \($0)%" } ?? ""))
                 }
@@ -704,7 +705,7 @@ struct SavedCaptureUploadView: View {
                                 .disabled(c.isFurniture)
                         }
                     } footer: {
-                        Text("고른 촬영본으로 이 매물의 3D 공간을 서버에서 다시 만듭니다. 공간이 바뀌면 입주 예상 · 가구 구분은 새로 해야 합니다. 기기의 촬영본은 지우지 않습니다.")
+                        Text("고른 촬영본으로 이 매물의 3D 공간을 서버에서 다시 만듭니다. 공간이 바뀌면 입주 예상과 가구 구분은 새로 해야 합니다. 기기의 촬영본은 지우지 않습니다.")
                     }
                 } else {
                     Section { status }
@@ -726,27 +727,26 @@ struct SavedCaptureUploadView: View {
     }
 
     private func row(_ c: SavedCapture) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: DB.Space.xxs) {
+            HStack(spacing: DB.Space.s) {
                 Text(String(c.id.prefix(8))).font(.subheadline.monospaced().weight(.semibold))
                 Text(c.isFurniture ? "가구" : "방")
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.15), in: Capsule())
+                    .font(.caption)
+                    .foregroundStyle(DB.sub)
                 Spacer(minLength: 0)
                 if let d = c.createdAt {
                     Text(d.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Text([c.frameCount.map { "\($0)장" }, c.zipMB.map { String(format: "%.0f MB", $0) } ?? "zip 은 올릴 때 만듦",
-                  c.isFurniture ? "가구 촬영본은 매물에 올릴 수 없음" : nil].compactMap { $0 }.joined(separator: " · "))
+                  c.isFurniture ? "가구 촬영본은 매물에 올릴 수 없음" : nil].compactMap { $0 }.joined(separator: ", "))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
     }
 
     @ViewBuilder private var status: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
             switch uploader.phase {
             case .idle:
                 EmptyView()
@@ -759,13 +759,13 @@ struct SavedCaptureUploadView: View {
                 Text("3D 생성에는 몇 분 이상 걸릴 수 있습니다. 닫아도 서버에서 계속 처리됩니다.")
                     .font(.caption).foregroundStyle(.secondary)
             case .done:
-                Label("3D 공간이 준비되었습니다", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label("3D 공간이 준비되었습니다", systemImage: "checkmark.circle.fill").foregroundStyle(DB.success)
             case .failed(let msg):
-                Label(msg, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Label(msg, systemImage: "exclamationmark.triangle.fill").foregroundStyle(DB.warning)
                 Button("다시 고르기") { uploader.reset() }
             }
             if let id = uploader.jobId {
-                HStack(spacing: 8) {
+                HStack(spacing: DB.Space.s) {
                     Text("작업 번호 \(id)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                     Button {
                         UIPasteboard.general.string = id

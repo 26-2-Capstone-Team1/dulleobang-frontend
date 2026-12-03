@@ -25,6 +25,10 @@ const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'h
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+// 평면에서 카메라가 천장 높이에 있거나 그보다 위면, 천장 12 cm 아래 수평면 위쪽을 그리지 않는다 (기울여도 천장이 방을 가리지 않게, 12.03).
+// 늘 같은 평면 하나를 두고 높이만 바꾼다 (평면 수가 바뀌면 재질마다 셰이더를 다시 만든다)
+const ceilingCut = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6);
+renderer.clippingPlanes = [ceilingCut];
 stage.appendChild(renderer.domElement);
 const cvs = renderer.domElement;
 
@@ -62,6 +66,7 @@ let sceneRemoved = new Set();   // 장면 파일에서 이미 빠져 있는 가�
 let sceneClear = Promise.resolve();
 let loadGen = 0;                // loadScene 이 겹쳐 불렸을 때 늦게 끝난 쪽을 버리기 위한 번호
 let sceneObjects = new Map();   // objectId → 지금 장면의 가구 정보 (가구 사진을 찍을 때 자리 · 크기)
+let mirrors = [];               // 지금 장면의 거울 (Reflector)
 let removedNow = new Set();     // 지금 화면에서 뺀 가구 (입주 예상 · 가구 빼기 미리보기)
 const furn = new Map();      // furnitureId → { root, pad, lines, label, dims }
 const furnLoading = new Map(); // furnitureId → 지금 불러오는 것의 표 (같은 가구를 연달아 넣거나, 불러오는 중에 빼면 앞의 것은 버린다)
@@ -118,6 +123,137 @@ function clearGroup(g) {
 }
 function roomCenter() {
   return new THREE.Vector3((room.bboxMin.x + room.bboxMax.x) / 2, room.floorY, (room.bboxMin.z + room.bboxMax.z) / 2);
+}
+
+// 방 바닥 윤곽: RoomPlan 벽선 끝점의 볼록 껍질 (x, z), 반시계. 카메라가 방 밖으로 나가지 않게 쓴다 (사용자 12.03).
+// 벽선이 방을 거의 두르지 못하면(벽선 길이가 껍질 둘레의 75% 미만) 윤곽으로 쓰지 않는다 (null → 방 범위 상자)
+function roomHull() {
+  if (!room) return null;
+  if (room._hull !== undefined) return room._hull;
+  const walls = room.walls || [];
+  let hull = null;
+  if (walls.length >= 3) {
+    const pts = [];
+    let len = 0;
+    for (const w of walls) {
+      pts.push([w.from[0], w.from[1]], [w.to[0], w.to[1]]);
+      len += Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
+    }
+    const h = convexHull(pts);
+    let per = 0;
+    for (let i = 0; i < h.length; i++) { const a = h[i], b = h[(i + 1) % h.length]; per += Math.hypot(b[0] - a[0], b[1] - a[1]); }
+    if (h.length >= 3 && per > 0 && len >= per * 0.75) hull = h;
+  }
+  room._hull = hull;
+  return hull;
+}
+function convexHull(pts) {                       // 단조 사슬. (x, z) 평면에서 반시계 → 안쪽은 변의 왼쪽
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const q of p) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+    lower.push(q);
+  }
+  for (let i = p.length - 1; i >= 0; i--) {
+    const q = p[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+    upper.push(q);
+  }
+  upper.pop(); lower.pop();
+  return lower.concat(upper);
+}
+// (x, z) 에서 방 바닥 윤곽까지 안쪽으로 잰 거리 (m). 밖이면 음수. 윤곽이 없으면 방 범위 상자로 잰다
+function insideDist(x, z) {
+  const h = roomHull();
+  if (!h) return Math.min(x - room.bboxMin.x, room.bboxMax.x - x, z - room.bboxMin.z, room.bboxMax.z - z);
+  let d = Infinity;
+  for (let i = 0; i < h.length; i++) {
+    const a = h[i], b = h[(i + 1) % h.length], ex = b[0] - a[0], ez = b[1] - a[1], l = Math.hypot(ex, ez);
+    if (l > 1e-9) d = Math.min(d, ((x - a[0]) * -ez + (z - a[1]) * ex) / l);
+  }
+  return d;
+}
+// (x, z) 에서 가장 가까운 RoomPlan 벽선까지 거리 (m)
+function wallLineDist(x, z) {
+  let d = Infinity;
+  for (const w of room.walls || []) {
+    const ax = w.from[0], az = w.from[1], ex = w.to[0] - ax, ez = w.to[1] - az, l2 = ex * ex + ez * ez;
+    const f = l2 > 1e-12 ? clamp(((x - ax) * ex + (z - az) * ez) / l2, 0, 1) : 0;
+    d = Math.min(d, Math.hypot(x - ax - ex * f, z - az - ez * f));
+  }
+  return d;
+}
+// 윤곽 안을 벽선으로 나눈 10 cm 칸 묶음. 가장 큰 묶음이 아니면서 벽선 없는 윤곽 변에 닿는 묶음은 방 밖으로 본다
+// (L자 방에서 볼록 껍질은 덮지만 방이 아닌 패인 자리). 벽선으로만 둘러싸인 다른 묶음(칸막이 너머)은 방으로 둔다 (사용자 12.03)
+function roomCells() {
+  if (room._cells !== undefined) return room._cells;
+  let g = null;
+  if (roomHull()) {
+    const C = 0.1, x0 = room.bboxMin.x, z0 = room.bboxMin.z;
+    const nx = Math.max(1, Math.ceil((room.bboxMax.x - x0) / C)), nz = Math.max(1, Math.ceil((room.bboxMax.z - z0) / C)), n = nx * nz;
+    const ins = new Float32Array(n), wd = new Float32Array(n), comp = new Int32Array(n).fill(-1);
+    for (let k = 0; k < n; k++) {
+      const x = x0 + (k % nx + 0.5) * C, z = z0 + (Math.floor(k / nx) + 0.5) * C;
+      ins[k] = insideDist(x, z); wd[k] = wallLineDist(x, z);
+    }
+    const open = (k) => ins[k] > 0 && wd[k] > C * 0.75;
+    const size = [], edge = [];
+    for (let k0 = 0; k0 < n; k0++) {
+      if (comp[k0] >= 0 || !open(k0)) continue;
+      const id = size.length, stack = [k0];
+      let cnt = 0, touch = false;
+      comp[k0] = id;
+      while (stack.length) {
+        const k = stack.pop(), i = k % nx;
+        cnt++;
+        if (ins[k] < 0.2 && wd[k] > ins[k] + 0.1) touch = true;          // 벽선 없는 윤곽 변 가까이
+        const nb = [i > 0 ? k - 1 : -1, i < nx - 1 ? k + 1 : -1, k >= nx ? k - nx : -1, k + nx < n ? k + nx : -1];
+        for (const q of nb) if (q >= 0 && comp[q] < 0 && open(q)) { comp[q] = id; stack.push(q); }
+      }
+      size.push(cnt); edge.push(touch);
+    }
+    let main = 0;
+    for (let i = 1; i < size.length; i++) if (size[i] > size[main]) main = i;
+    const out = size.map((_, i) => i !== main && edge[i]);
+    if (out.some(Boolean)) g = { x0, z0, C, nx, nz, comp, out };
+  }
+  room._cells = g;
+  return g;
+}
+function offRoom(x, z) {                          // 볼록 껍질 안이지만 방이 아닌 패인 자리
+  const g = roomCells();
+  if (!g) return false;
+  const i = Math.floor((x - g.x0) / g.C), j = Math.floor((z - g.z0) / g.C);
+  if (i < 0 || j < 0 || i >= g.nx || j >= g.nz) return false;
+  const c = g.comp[j * g.nx + i];
+  return c >= 0 && g.out[c];
+}
+// 방 안쪽 여유 (m): 윤곽 안쪽 거리와 벽선까지 거리 중 작은 쪽. 방 밖이면 0 이하
+function roomClear(x, z) {
+  if (offRoom(x, z)) return -1;
+  return Math.min(insideDist(x, z), wallLineDist(x, z));
+}
+// (ax, az) 에서 (bx, bz) 쪽으로 곧게 가며 여유가 m 이상인 마지막 비율 (0~1). 벽선을 넘거나 벽에 m 보다 다가가지 않는다
+function clearRun(ax, az, bx, bz, m) {
+  const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz);
+  if (L < 1e-9) return 1;
+  const n = Math.ceil(L / 0.03);
+  let lo = 0;
+  for (let k = 1; k <= n; k++) {
+    const f = k / n;
+    if (roomClear(ax + dx * f, az + dz * f) < m) {
+      let hi = f;
+      for (let i = 0; i < 12; i++) {
+        const mid = (lo + hi) / 2;
+        if (roomClear(ax + dx * mid, az + dz * mid) >= m) lo = mid; else hi = mid;
+      }
+      return lo;
+    }
+    lo = f;
+  }
+  return 1;
 }
 
 // ---------------------------------------------------------------- scene loading
@@ -177,6 +313,8 @@ async function loadScene(p) {
     fp.passedTwoM = false;
     updatePointSize();
     buildGlass(glassList);
+    await buildMirrors(p.mirrors || []);
+    if (stale()) return;
     buildOverlay(objects, removed, glassList);
     setOverlay(overlayOn);
     setMode(mode, true);
@@ -193,6 +331,7 @@ function clearAll(keepScan = false) {
   // (불러오는 중인 가구는 여기서 버리지 않는다: 앱이 새 장면을 열자마자 넣은 가구일 수 있다. 앞 장면에서 시작한 것은
   //  addFurniture 가 장면 번호(loadGen)로 걸러 낸다)
   clearGroup(overlay);
+  disposeMirrors();
   clearGroup(world);
   objectViz.clear();
   objectMeshes.clear();
@@ -572,6 +711,9 @@ function applyMeshMask(mesh, hide) {
 function scanHiddenIds(removed) {
   const s = new Set(removed);
   const points = !!scan?.root?.isPoints;
+  // 새 방 메시(AI 팀 12.03): 가구 GLB 가 따로 오는 방은 움직이는 가구가 메시에 없고 가구 뒤 벽과 바닥도 채워져 있다.
+  // 그래서 방 메시는 아무것도 가리지 않는다 (가리면 채운 벽과 바닥에 구멍이 난다). 빈자리 덮개도 그리지 않는다
+  if (!points && [...sceneObjects.values()].some((o) => o.modelUri || o.modelUrl)) return new Set();
   for (const id of objectModels.keys()) { if (points) s.add(id); else s.delete(id); }
   for (const id of sceneRemoved) s.delete(id);
   return s;
@@ -717,6 +859,44 @@ function buildGlass(glassList) {
   }
 }
 
+// ---------------------------------------------------------------- 거울 (AI 팀 12.03, mirror.json)
+// mirror.json 의 사각형(center, normal, u, v, width, height)에 평면 반사를 그린다.
+// 반사 카메라로 장면을 한 번 더 그려 텍스처로 붙이는 three.js Reflector 를 쓴다 (웹 web/shell.html 과 같은 방식).
+// 폰 부담을 줄이려고 텍스처는 1 m 에 300 px 쯤(화면 밀도 반영)으로 잡고 1024 px 을 넘지 않는다. 화면 밖이거나 뒤에서 보면 Reflector 가 그리지 않는다
+const vec3 = (a) => (Array.isArray(a) ? new THREE.Vector3(+a[0] || 0, +a[1] || 0, +a[2] || 0)
+                                      : new THREE.Vector3(+a?.x || 0, +a?.y || 0, +a?.z || 0));
+async function buildMirrors(list) {
+  disposeMirrors();
+  if (!list.length) return;
+  let Reflector;
+  try { ({ Reflector } = await import('three/addons/objects/Reflector.js')); }
+  catch (e) { console.warn('거울 모듈을 불러오지 못했습니다', e?.message || e); return; }
+  const pr = renderer.getPixelRatio(), px = (len) => Math.min(1024, Math.max(128, Math.round(len * 300 * pr)));
+  for (const m of list) {
+    const w = Number(m.width), h = Number(m.height);
+    if (!(w > 0.05 && h > 0.05)) continue;
+    const c = vec3(m.center), n = vec3(m.normal);
+    if (n.lengthSq() < 1e-8) continue;
+    n.normalize();
+    if (room?.bboxMin && roomCenter().setY(c.y).sub(c).dot(n) < 0) n.negate();   // 법선이 방 안쪽을 보게 (뒤에서 보면 반사가 안 그려진다)
+    const u = vec3(m.u);
+    u.addScaledVector(n, -u.dot(n));                        // 거울 면 위로
+    if (u.lengthSq() < 1e-8) u.copy(Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0).cross(n) : new THREE.Vector3(1, 0, 0).cross(n));
+    u.normalize();
+    const v = new THREE.Vector3().crossVectors(n, u);       // 오른손 좌표: u × v = n
+    const mirror = new Reflector(new THREE.PlaneGeometry(w, h), { textureWidth: px(w), textureHeight: px(h), color: 0xd9dcde, clipBias: 0.003 });
+    mirror.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u, v, n));
+    mirror.position.copy(c).addScaledVector(n, 0.004);      // 벽과 겹쳐 깜빡이지 않게 4 mm 앞으로
+    mirror.userData.mirror = true;
+    world.add(mirror);
+    mirrors.push(mirror);
+  }
+}
+function disposeMirrors() {
+  for (const m of mirrors) { m.parent?.remove(m); m.dispose?.(); m.geometry?.dispose(); }
+  mirrors = [];
+}
+
 function buildOverlay(objects, removed, glassList = []) {
   const r = room, h = r.ceilingY - r.floorY;
   for (const w of r.walls || []) {
@@ -762,14 +942,15 @@ const KO = {
   toilet: '변기', bathtub: '욕조', television: 'TV', fireplace: '벽난로', stairs: '계단', other: '가구',
 };
 const koName = (c) => KO[c] ?? c ?? '가구';
+const objName = (o) => (o.labelKo && String(o.labelKo).trim()) || koName(o.category);
 
 // 같은 이름이 둘 이상이면 받은 순서대로 번호를 붙인다 ("수납장 1", "수납장 2").
 // 앱(Fmt.objectNames)도 같은 목록 · 같은 순서로 같은 번호를 붙여서, 가구 구분 · 가구 빼기 목록과 3D 라벨이 맞는다
 function objectNames(objects) {
   const count = new Map(), seen = new Map(), out = new Map();
-  for (const o of objects) { const n = koName(o.category); count.set(n, (count.get(n) || 0) + 1); }
+  for (const o of objects) { const n = objName(o); count.set(n, (count.get(n) || 0) + 1); }
   for (const o of objects) {
-    const n = koName(o.category);
+    const n = objName(o);
     if (count.get(n) < 2) { out.set(o.objectId, n); continue; }
     const k = (seen.get(n) || 0) + 1;
     seen.set(n, k);
@@ -1042,8 +1223,8 @@ const fp = {
 
 // ---- 바닥 · 벽 격자 (5 cm). 광선을 매 프레임 수백만 삼각형에 쏘는 대신, 방을 열 때 한 번 훑어 둔다:
 //   바닥: 위를 향한 면(법선 y > 0.8)으로 칸마다 바닥 높이 (25 cm 까지의 단차 · 문턱 포함). 없으면 room.floorY.
-//   벽: RoomPlan 벽선이 있으면 그것 (방 메시 속 세운 면은 벽인지 가구인지 가리기 어렵고, 스캔 구멍으로 방 밖에 나가지 않게).
-//       벽선이 없으면(3D 파일 열어 보기) 방 메시에서 무릎(0.4 m) · 가슴(1.0 m) 높이를 지나는 세운 면.
+//   벽: RoomPlan 벽선과 방 메시에서 무릎(0.4 m)이나 가슴(1.0 m) 높이를 지나는 세운 면 둘 다 (12.03). 벽선이 방을 두르면 그 바깥도 벽.
+//       벽선만 쓰면 메시 벽이 벽선보다 안쪽에 있는 곳에서 카메라가 벽 속이나 벽 밖에 설 수 있었다.
 //   가구 상자 안의 면은 벽 · 바닥으로 치지 않는다(가구 사이로 지나다닐 수 있게). 그 뒤 벽까지 거리 지도를 만든다.
 let walkGrid = null;
 
@@ -1068,7 +1249,6 @@ function buildWalkGrid(objects) {
       if (k >= 0) wall[k] = 1;
     }
   };
-  const hasWallLines = (room.walls || []).length > 0;
   for (const wl of room.walls || []) markLine(wl.from[0], wl.from[1], wl.to[0], wl.to[1]);
   const root = scan?.root;
   let tris = 0;
@@ -1101,7 +1281,7 @@ function buildWalkGrid(objects) {
           if (cy < lo || cy > hi) continue;
           if (tester.near(cx, cy, cz) && tester.test(cx, cy, cz, [lx / l, ny, lz / l]) >= 0) continue;
           rasterFloor(P, cy);
-        } else if (!hasWallLines && Math.abs(ny) < 0.35) {      // 세운 면 → 무릎 · 가슴 높이를 지나면 벽 (RoomPlan 벽선이 없을 때만)
+        } else if (Math.abs(ny) < 0.35) {                       // 세운 면 → 무릎이나 가슴 높이를 지나면 벽
           const ylo = Math.min(P[1], P[4], P[7]), yhi = Math.max(P[1], P[4], P[7]);
           if (!((ylo <= knee && yhi >= knee) || (ylo <= chest && yhi >= chest))) continue;
           if (tester.near(cx, cy, cz) && tester.test(cx, cy, cz, [lx / l, ny, lz / l]) >= 0) continue;
@@ -1126,6 +1306,14 @@ function buildWalkGrid(objects) {
         const k = j * nx + i;
         if (!(floor[k] >= y)) floor[k] = y;
       }
+    }
+  }
+  // 윤곽 바깥 칸(벽선이 방을 두르지 못하면 방 범위 상자 바깥)과 L자 방의 패인 자리도 벽으로 본다. 벽선 사이 틈으로 방 밖에 나가거나,
+  // 방 밖에서 시작하거나, 평면에서 두 번 탭한 방 밖 바닥으로 들어가지 않게 (사용자 12.03)
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const px = x0 + (i + 0.5) * C, pz = z0 + (j + 0.5) * C;
+      if (insideDist(px, pz) < -0.05 || offRoom(px, pz)) wall[j * nx + i] = 1;
     }
   }
   for (let i = 0; i < nx; i++) { wall[i] = 1; wall[(nz - 1) * nx + i] = 1; }     // 격자 가장자리 = 벽 (방 밖으로 멀리 못 나감)
@@ -1256,6 +1444,9 @@ function moveWalk(dx, dz) {
   return moved;
 }
 
+// 1인칭 눈 높이: 발밑 바닥 + 눈높이. 문턱 위에서 눈높이를 끝까지 올려도 천장 밖으로 나가지 않게 천장 10 cm 아래까지
+const eyeY = () => Math.min(fp.foot + fp.eye, room ? room.ceilingY - 0.1 : Infinity);
+
 function walkStart() {
   const c = roomCenter();
   walk.yaw = 0;
@@ -1275,7 +1466,7 @@ function walkStart() {
     clampWalkBox();
   }
   fp.foot = floorAt(walk.pos.x, walk.pos.z);
-  walk.pos.y = fp.foot + fp.eye;
+  walk.pos.y = eyeY();
 }
 
 // force: 같은 모드여도 처음 시점으로 (장면을 새로 열 때 · "초기화"). 앱이 같은 모드를 다시 알려 줘도(더블탭으로 바꾼 뒤) 자리를 지킨다
@@ -1284,7 +1475,6 @@ function setMode(m, force = false) {
   const changed = next !== mode;
   mode = next;
   if (!room || (!changed && !force)) return;
-  const c = roomCenter();
   stopWalkInput();
   if (mode === 'walk') {
     controls.enabled = false;
@@ -1295,7 +1485,9 @@ function setMode(m, force = false) {
     controls.enabled = true;
     camera.fov = FOV_OVERVIEW;
     camera.updateProjectionMatrix();
+    const c = orbitHome();
     controls.target.copy(c);
+    orbitRoom = null;                              // 돌리는 중심을 새로 잡았다 (지난 자리에서 미끄러뜨리지 않는다)
     const span = Math.max(room.bboxMax.x - room.bboxMin.x, room.bboxMax.z - room.bboxMin.z, 2);
     // 평면뷰: 방 중심 바로 위에서 내려다보며 시작 (한 손가락으로 돌리고 기울이면 입체로 볼 수 있다)
     camera.position.set(c.x, room.ceilingY + span * 1.25 + 1, c.z + 0.001);
@@ -1305,6 +1497,74 @@ function setMode(m, force = false) {
 
 // "초기화": 현재 모드의 처음 시점으로
 function resetView() { setMode(mode, true); }
+
+// ---- 평면: 카메라가 방 밖으로 나가지 않게 (사용자 12.03)
+// 카메라는 늘 방 안(윤곽과 벽선에서 15 cm 안쪽) 위에 있고, 돌리는 중심에서 카메라 쪽으로 곧게 가도 벽선을 넘지 않는다.
+// 위에서 내려다보다가 다가가면 방 안으로 내려온다. 돌리거나 기울여 밖으로 나가려 하면 같은 거리에서 위로 세운다.
+// 바닥 30 cm 밑으로는 내려가지 않는다. 돌리는 중심은 방 안 바닥(벽에서 20 cm 안쪽)이고, 두 손가락으로 밀면 벽을 따라 미끄러진다.
+// 카메라가 천장 높이 근처나 그보다 위면 천장을 잘라 낸다 (updateCeilingCut)
+const ORBIT = { inset: 0.2, wall: 0.15, floor: 0.3 };
+const _orbitOff = new THREE.Vector3(), _orbitLast = new THREE.Vector3();
+let orbitRoom = null;                    // _orbitLast 를 잡은 방. 방이 바뀌거나 평면을 새로 열면 null
+// 평면에서 돌리는 중심의 첫 자리. 방 범위 가운데가 방 안이 아니면(L자 방의 꺾인 곳 등) 가운데에서 가장 가까운 방 안 자리
+function orbitHome() {
+  const c = roomCenter(), need = ORBIT.inset + 0.05;
+  if (roomClear(c.x, c.z) >= need) return c;
+  let best = null, bd = Infinity;
+  for (let x = room.bboxMin.x + 0.025; x < room.bboxMax.x; x += 0.05) {
+    for (let z = room.bboxMin.z + 0.025; z < room.bboxMax.z; z += 0.05) {
+      const d = (x - c.x) ** 2 + (z - c.z) ** 2;
+      if (d < bd && roomClear(x, z) >= need) { bd = d; best = [x, z]; }
+    }
+  }
+  if (best) { c.x = best[0]; c.z = best[1]; }
+  return c;
+}
+// 돌리는 중심을 (ax, az) 에서 (bx, bz) 로. 벽에 막히면 남은 만큼을 벽에 나란히 옮긴다
+function slideTarget(ax, az, bx, bz) {
+  const f = clearRun(ax, az, bx, bz, ORBIT.inset);
+  let x = ax + (bx - ax) * f, z = az + (bz - az) * f;
+  if (f < 1) {
+    const rx = (bx - ax) * (1 - f), rz = (bz - az) * (1 - f), e = 0.02;
+    const gx = roomClear(x + e, z) - roomClear(x - e, z), gz = roomClear(x, z + e) - roomClear(x, z - e), gl = Math.hypot(gx, gz);
+    if (gl > 1e-9) {
+      const ux = gx / gl, uz = gz / gl, dn = Math.min(0, rx * ux + rz * uz);
+      const sx = rx - dn * ux, sz = rz - dn * uz, f2 = clearRun(x, z, x + sx, z + sz, ORBIT.inset);
+      x += sx * f2; z += sz * f2;
+    }
+  }
+  return [x, z];
+}
+function keepOrbitInRoom() {
+  const t = controls.target;
+  let tx = t.x, tz = t.z;
+  if (orbitRoom !== room) {
+    if (roomClear(tx, tz) < ORBIT.inset) { const h = orbitHome(); tx = h.x; tz = h.z; }
+  } else if (tx !== _orbitLast.x || tz !== _orbitLast.z) {
+    [tx, tz] = slideTarget(_orbitLast.x, _orbitLast.z, tx, tz);
+  }
+  const dx = tx - t.x, dy = room.floorY - t.y, dz = tz - t.z;
+  if (dx || dy || dz) {                                  // 중심을 옮긴 만큼 카메라도 옮겨 화면이 튀지 않게
+    t.set(tx, room.floorY, tz);
+    camera.position.x += dx; camera.position.y += dy; camera.position.z += dz;
+  }
+  _orbitLast.copy(t); orbitRoom = room;
+  const off = _orbitOff.copy(camera.position).sub(t), r = off.length(), hl = Math.hypot(off.x, off.z);
+  let nh = hl > 1e-6 ? hl * clearRun(t.x, t.z, t.x + off.x, t.z + off.z, ORBIT.wall) : hl;   // 같은 방향에서 방 안에 드는 가장 먼 수평 거리
+  let ny = Math.sqrt(Math.max(0, r * r - nh * nh));                    // 거리는 그대로 두고 위로 세운다
+  const minY = room.floorY + ORBIT.floor - t.y;
+  if (ny < minY) { ny = Math.min(r, minY); nh = Math.min(nh, Math.sqrt(Math.max(0, r * r - ny * ny))); }
+  if (Math.abs(nh - hl) > 1e-5 || Math.abs(ny - off.y) > 1e-5) {
+    const k = hl > 1e-6 ? nh / hl : 0;
+    off.set(off.x * k, ny, off.z * k);
+    camera.position.copy(t).add(off);
+    camera.lookAt(t);
+  }
+}
+function updateCeilingCut() {
+  const cut = room && mode !== 'walk' && camera.position.y > room.ceilingY - 0.3 ? room.ceilingY - 0.12 : 1e6;
+  if (ceilingCut.constant !== cut) ceilingCut.constant = cut;
+}
 
 // 평면에서 두 번 탭: 그 바닥 자리에서 1인칭으로 (방 밖 · 벽 속이면 처음 자리). 1인칭에서 두 번 탭: 평면으로
 function toggleModeAt(e) {
@@ -1320,7 +1580,7 @@ function toggleModeAt(e) {
       walk.pos.x = p.x; walk.pos.z = p.z;
       walk.yaw = yaw;
       fp.foot = floorAt(p.x, p.z);
-      walk.pos.y = fp.foot + fp.eye;
+      walk.pos.y = eyeY();
     }
   }
   post({ type: 'mode', mode });
@@ -1380,8 +1640,6 @@ function walkTargetFrom(e) {
   if (!room) return null;
   setRay(e);
   const o = ray.ray.origin, d = ray.ray.direction;
-  const hl = Math.hypot(d.x, d.z);
-  const hx = hl > 1e-6 ? d.x / hl : 0, hz = hl > 1e-6 ? d.z / hl : 0;
   const boxes = obstacleBoxes(), foot = fp.foot ?? room.floorY;
   for (let t = 0.15; t < 25; t += 0.02) {
     const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
@@ -1389,8 +1647,8 @@ function walkTargetFrom(e) {
     if (y >= room.ceilingY - 0.02) return null;                 // 천장
     const f = floorAt(x, z);
     if (y <= f + 0.01) return Math.abs(f - foot) <= 0.3 ? { x, z, kind: 'floor' } : null;   // 위를 향한 면이고 바닥 ±30 cm 면 바닥
-    const wallHit = isWallAt(x, z) && y > f + 0.05;
-    if (wallHit || inBoxes(boxes, x, y, z)) return { x: x - hx * 0.5, z: z - hz * 0.5, kind: wallHit ? 'wall' : 'furniture' };
+    // 벽이나 가구를 먼저 맞히면 걷지 않는다. 탭 이동은 바닥을 눌렀을 때만 (AI 팀 12.03, 웹과 같게)
+    if ((isWallAt(x, z) && y > f + 0.05) || inBoxes(boxes, x, y, z)) return null;
   }
   return null;
 }
@@ -1436,7 +1694,7 @@ function walkUpdate(now) {
   if (Math.abs(fp.eyeTarget - fp.eye) > 0.003) moving = true;
   const f = floorAt(walk.pos.x, walk.pos.z);
   fp.foot = fp.foot == null ? f : fp.foot + (f - fp.foot) * (1 - Math.exp(-dt / 0.15));
-  walk.pos.y = fp.foot + fp.eye;
+  walk.pos.y = eyeY();
   if (moving) fp.movingUntil = now + 250;
   if (fp.ring?.visible && !fp.target) {                           // 도착하면 원이 사라진다
     fp.ring.material.opacity -= dt * 2.5;
@@ -2036,7 +2294,8 @@ function objectShots(ids, w = 480, h = 360) {
   if (!room || !list.length) { post({ type: 'objectShots', shots }); return; }
   const size = renderer.getSize(new THREE.Vector2()), pr = renderer.getPixelRatio();
   const saved = { pos: camera.position.clone(), quat: camera.quaternion.clone(), fov: camera.fov, aspect: camera.aspect,
-                  near: camera.near, far: camera.far, overlay: overlay.visible, furn: furnGroup.visible };
+                  near: camera.near, far: camera.far, overlay: overlay.visible, furn: furnGroup.visible, cut: ceilingCut.constant };
+  ceilingCut.constant = 1e6;
   const removedBefore = [...removedNow];
   const unit = new THREE.BoxGeometry(1, 1, 1);
   const hl = new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ color: SHOT_COLOR, transparent: true, opacity: 0.15, depthWrite: false }));
@@ -2086,6 +2345,7 @@ function objectShots(ids, w = 480, h = 360) {
     updatePointSize();
     overlay.visible = saved.overlay;
     furnGroup.visible = saved.furn;
+    ceilingCut.constant = saved.cut;
     setRemovedObjects(removedBefore);
     renderer.render(scene, camera);                                          // 이 JS 실행이 끝나기 전에 화면을 원래 모습으로
   }
@@ -2137,13 +2397,14 @@ function declutterLabels() {
 renderer.setAnimationLoop((now) => {
   updatePointSize();
   if (room) {
-    if (mode !== 'walk') { controls.update(); updateCutaway(); }
+    if (mode !== 'walk') { controls.update(); keepOrbitInRoom(); updateCutaway(); }
     else {
       walkUpdate(now);
       camera.position.copy(walk.pos);
       camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ');   // 롤은 늘 0
     }
   }
+  updateCeilingCut();
   updatePixelRatio(now);
   renderer.render(scene, camera);
   labels.render(scene, camera);
@@ -2184,7 +2445,7 @@ window.DV = {
         }
       }
     });
-    return { scan: 'mesh', tris, owned, hidden, maskMs: root.userData.maskMs, frames, gpu,
+    return { scan: 'mesh', tris, owned, hidden, maskMs: root.userData.maskMs, frames, gpu, mirrors: mirrors.length,
              textures: textures.map(({ uuid, ...rest }) => rest) };
   },
   addFurniture, setFurnitureState, setFurnitureTransform, removeFurniture, select, objectShots,
