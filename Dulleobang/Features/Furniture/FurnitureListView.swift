@@ -28,7 +28,7 @@ struct FurnitureListView: View {
                 ContentUnavailableView {
                     Label("등록된 가구가 없습니다", systemImage: "sofa")
                 } description: {
-                    Text("사려는 가구의 상품 링크를 붙여 넣거나, 지금 쓰는 침대·책상·옷장을 촬영해 두면\n어느 매물에든 실제 크기로 놓아 볼 수 있어요.")
+                    Text("사려는 가구의 상품 링크를 붙여 넣거나 지금 쓰는 침대, 책상, 옷장을 촬영해 두면\n어느 매물에든 실제 크기로 놓아 볼 수 있어요.")
                 } actions: {
                     Button("웹에서 가져오기") { showWebImport = true }
                         .buttonStyle(.borderedProminent)
@@ -46,12 +46,13 @@ struct FurnitureListView: View {
             }
             Section {
                 ForEach(items) { f in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: DB.Space.s) {
+                        HStack(spacing: DB.Space.s) {
                             FurnitureRow(furniture: f, job: jobs[f.furnitureId])
                             Button { deleting = f } label: {
-                                Image(systemName: "trash").font(.subheadline).foregroundStyle(.secondary)
-                                    .frame(width: 36, height: 36)
+                                Image(systemName: "trash").font(.subheadline).foregroundStyle(DB.sub)
+                                    .frame(width: DB.minTap, height: DB.minTap)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel("\(f.label) 지우기")
@@ -63,7 +64,7 @@ struct FurnitureListView: View {
                             }
                             .buttonStyle(.bordered)
                             .tint(DB.accent)
-                            .padding(.leading, 68)                  // 사진(56) + 간격(12): 이름 아래에 맞춘다
+                            .padding(.leading, 56 + DB.Space.m)      // 사진(56) + 간격: 이름 아래에 맞춘다
                             .accessibilityLabel("\(f.label) \(action)")
                         }
                     }
@@ -71,7 +72,7 @@ struct FurnitureListView: View {
                         Button(role: .destructive) { deleting = f } label: { Label("삭제", systemImage: "trash") }
                         if f.activeJobId != nil && !f.isReady {
                             Button { cancelling = f } label: { Label("처리 취소", systemImage: "xmark.circle") }
-                                .tint(.orange)
+                                .tint(DB.warningFill)
                         }
                     }
                 }
@@ -222,35 +223,35 @@ struct FurnitureRow: View {
     let furniture: Furniture
     var job: AIJob? = nil                // 진행 중인 처리 작업 (내 가구 목록에서만)
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             RemoteImage(uri: furniture.thumbnailUri, placeholderIcon: FurnitureRegisterView.icon(furniture.category))
                 .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 Text(furniture.label).font(.headline)
                 if let d = furniture.dimensions {
-                    Text("가로 \(Int((d.width * 100).rounded())) · 깊이 \(Int((d.depth * 100).rounded())) · 높이 \(Int((d.height * 100).rounded())) cm")
+                    Text("가로 \(Int((d.width * 100).rounded())), 깊이 \(Int((d.depth * 100).rounded())), 높이 \(Int((d.height * 100).rounded())) cm")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if furniture.isFailed, let why = job?.failureMessage {     // AI 가 보낸 실패 이유 그대로 (가구를 못 찾음 · 크기를 못 잼 …)
-                    Text(why).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Text(why).font(.caption).foregroundStyle(DB.danger).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
             if !furniture.isReady, let job, job.isQueued {
-                Label("AI 대기 중", systemImage: "clock").font(.caption).foregroundStyle(.orange)
+                Label("AI 대기 중", systemImage: "clock").font(.caption).foregroundStyle(DB.warning)
             } else if !furniture.isReady {
                 switch furniture.status {
                 case "FAILED":
-                    Label("실패", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                    Label("실패", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DB.danger)
                 case "DRAFT":           // 등록만 하고 아직 촬영을 올리지 않음
                     Label("촬영 전", systemImage: "camera").font(.caption).foregroundStyle(.secondary)
                 case "QUEUED", "RETRY_WAIT":   // AI 서버 대기열 (가구 처리 서버가 없으면 3시간 뒤 실패 처리)
-                    Label("AI 대기 중", systemImage: "clock").font(.caption).foregroundStyle(.orange)
+                    Label("AI 대기 중", systemImage: "clock").font(.caption).foregroundStyle(DB.warning)
                 case "CANCELED", "CANCELLED":
                     Label("취소됨", systemImage: "xmark.circle").font(.caption).foregroundStyle(.secondary)
                 default:
-                    Label("3D 생성 중", systemImage: "hourglass").font(.caption).foregroundStyle(.orange)
+                    Label("3D 생성 중", systemImage: "hourglass").font(.caption).foregroundStyle(DB.warning)
                 }
             }
         }
@@ -287,7 +288,7 @@ struct FurnitureRegisterView: View {
                     TextField("예: 자취방 침대 (슈퍼싱글)", text: $name)
                 } header: { Text("이름") } footer: {
                     if name.trimmingCharacters(in: .whitespaces).count > 80 {
-                        Text("가구 이름은 80자까지 입력할 수 있습니다").foregroundStyle(.red)
+                        Text("가구 이름은 80자까지 입력할 수 있습니다").foregroundStyle(DB.danger)
                     }
                 }
                 Section("종류") {
@@ -306,7 +307,7 @@ struct FurnitureRegisterView: View {
                     Text("줄자로 잰 크기 (선택)")
                 } footer: {
                     if measuredInvalid {
-                        Text("넣으려면 가로 · 깊이 · 높이를 모두 1~500 cm 로 넣어 주세요").foregroundStyle(.red)
+                        Text("넣으려면 가로, 깊이, 높이를 모두 1~500 cm 로 넣어 주세요").foregroundStyle(DB.danger)
                     } else {
                         Text("넣어 두면 3D 크기를 이 값으로 맞춰요. 촬영만으로 크기를 확실히 재지 못한 경우에도 3D 가 나와요.")
                     }
@@ -391,14 +392,14 @@ struct Sam3DThumb: View {
     let category: String
     var body: some View {
         ZStack {
-            Color.secondary.opacity(0.12)
+            DB.field
             if let data, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
                 Image(systemName: FurnitureRegisterView.icon(category)).font(.title2).foregroundStyle(.secondary)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
     }
 }
 
@@ -406,9 +407,9 @@ struct Sam3DThumb: View {
 struct Sam3DPendingRow: View {
     let pending: Sam3DPending
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             Sam3DThumb(data: pending.thumbnail, category: pending.category).frame(width: 56, height: 56)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 Text(pending.name).font(.headline)
                 Text(Self.dimsText(pending.dims)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
@@ -419,7 +420,7 @@ struct Sam3DPendingRow: View {
     }
 
     static func dimsText(_ d: Dimensions) -> String {
-        "가로 \(Int((d.width * 100).rounded())) · 깊이 \(Int((d.depth * 100).rounded())) · 높이 \(Int((d.height * 100).rounded())) cm"
+        "가로 \(Int((d.width * 100).rounded())), 깊이 \(Int((d.depth * 100).rounded())), 높이 \(Int((d.height * 100).rounded())) cm"
     }
 }
 
@@ -458,13 +459,13 @@ struct PhotoFurnitureImportView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
+            VStack(spacing: DB.Space.m) {
                 if let image {
                     Text("가구만 손가락으로 칠해 주세요").font(.subheadline.weight(.semibold))
                     PhotoBrushCanvas(image: image, strokes: $strokes, radius: Self.brushRadii[brushSize], erasing: erasing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     brushTools
-                    HStack(spacing: 10) {
+                    HStack(spacing: DB.Space.s) {
                         PhotosPicker(selection: $pickerItem, matching: .images) {
                             Label("다른 사진", systemImage: "photo")
                         }
@@ -489,7 +490,7 @@ struct PhotoFurnitureImportView: View {
                     Spacer()
                 }
             }
-            .padding(16)
+            .padding(DB.Space.l)
             .navigationTitle("사진으로 가구 추가")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } } }
@@ -502,7 +503,7 @@ struct PhotoFurnitureImportView: View {
 
     /// 붓 굵기 · 지우개 · 되돌리기 · 모두 지우기
     private var brushTools: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DB.Space.s) {
             Picker("붓 굵기", selection: $brushSize) {
                 Text("가늘게").tag(0)
                 Text("보통").tag(1)
@@ -583,9 +584,9 @@ struct PhotoFurnitureImportView: View {
                 .disabled(starting || dims == nil || cleanName.count > 80)
             } footer: {
                 if dims == nil {
-                    Text("가로 · 깊이 · 높이를 모두 1~500 cm 로 넣어 주세요")
+                    Text("가로, 깊이, 높이를 모두 1~500 cm 로 넣어 주세요")
                 } else if cleanName.count > 80 {
-                    Text("가구 이름은 80자까지 입력할 수 있습니다").foregroundStyle(.red)
+                    Text("가구 이름은 80자까지 입력할 수 있습니다").foregroundStyle(DB.danger)
                 }
             }
         }
@@ -853,9 +854,9 @@ struct Sam3DJobView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
+            VStack(spacing: DB.Space.m) {
                 Sam3DThumb(data: pending.thumbnail, category: pending.category).frame(width: 150, height: 150)
-                VStack(spacing: 4) {
+                VStack(spacing: DB.Space.xs) {
                     Text(pending.name).font(.title3.weight(.bold))
                     Text(Sam3DPendingRow.dimsText(pending.dims)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -877,11 +878,11 @@ struct Sam3DJobView: View {
                     }
                     .buttonStyle(.bordered)
                 } else {
-                    Text("닫아도 서버에서 계속 만들어요. 내 가구 › 사진으로 만드는 중에서 다시 열 수 있어요.")
+                    Text("닫아도 서버에서 계속 만들어요. 내 가구의 ‘사진으로 만드는 중’에서 다시 열 수 있어요.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
             }
-            .padding(20)
+            .padding(DB.Space.xl)
             .navigationTitle("사진으로 가구 만들기")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -905,18 +906,18 @@ struct Sam3DJobView: View {
     @ViewBuilder private var status: some View {
         if let job {
             if job.isDone {
-                Label("3D 가구가 완성됐어요", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label("3D 가구가 완성됐어요", systemImage: "checkmark.circle.fill").foregroundStyle(DB.success)
             } else if job.isFailed {
                 Label(job.message ?? "3D 를 만들지 못했어요", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DB.warning)
                     .multilineTextAlignment(.center)
             } else if job.status.uppercased() == "QUEUED" {
-                VStack(spacing: 8) {
+                VStack(spacing: DB.Space.s) {
                     ProgressView()
-                    Text("대기 중 · AI 서버가 차례대로 만들어요").font(.subheadline)
+                    Text("대기 중이에요. AI 서버가 차례대로 만들어요").font(.subheadline)
                 }
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: DB.Space.s) {
                     if let p = job.percent {
                         ProgressView(value: Double(min(max(p, 0), 100)), total: 100).tint(DB.accent).frame(maxWidth: 220)
                         Text("만드는 중 \(p)%").font(.subheadline)
@@ -942,10 +943,10 @@ struct Sam3DJobView: View {
                 if error.isCancellation { return }
                 if Sam3DAPI.isNotConnected(error) {
                     statusMissing = true
-                    checkError = "진행 상태는 아직 볼 수 없어요. 보통 몇 분 걸려요 — 조금 뒤에 ‘저장’을 눌러 보세요."
+                    checkError = "진행 상태는 아직 볼 수 없어요. 보통 몇 분 걸리니 조금 뒤에 ‘저장’을 눌러 보세요."
                     return
                 }
-                checkError = "상태를 확인하지 못했어요: \(error.userMessage)"
+                checkError = "상태를 확인하지 못했어요. \(error.userMessage)"
             }
             try? await Task.sleep(for: .seconds(3))
         }
@@ -1219,14 +1220,14 @@ struct WebFurnitureImportView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: DB.Space.l) {
                     Text("가구 상품 페이지의 링크를 붙여 넣으면 내 가구로 가져와요.")
                         .font(.subheadline)
                         .foregroundStyle(DB.sub)
                     linkField
                     result
                 }
-                .padding(16)
+                .padding(DB.Space.l)
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("웹에서 가져오기")
@@ -1243,8 +1244,8 @@ struct WebFurnitureImportView: View {
     }
 
     private var linkField: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
+            HStack(spacing: DB.Space.s) {
                 Image(systemName: "link").foregroundStyle(DB.faint)
                 TextField("상품 페이지 링크 (https://…)", text: $link)
                     .keyboardType(.URL)
@@ -1261,9 +1262,9 @@ struct WebFurnitureImportView: View {
                     .accessibilityLabel("링크 지우기")
                 }
             }
-            .padding(12)
-            .background(DB.field, in: RoundedRectangle(cornerRadius: 12))
-            HStack(spacing: 10) {
+            .padding(DB.Space.m)
+            .background(DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+            HStack(spacing: DB.Space.s) {
                 PasteButton(payloadType: String.self) { strings in
                     guard let text = strings.first else { return }
                     Task { @MainActor in
@@ -1285,12 +1286,12 @@ struct WebFurnitureImportView: View {
         case .idle:
             help
         case .searching:
-            HStack(spacing: 10) {
+            HStack(spacing: DB.Space.s) {
                 ProgressView()
                 Text("상품을 찾는 중…").foregroundStyle(DB.sub)
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 20)
+            .padding(.top, DB.Space.xl)
         case .found(let item):
             foundCard(item)
         case .added(let item):
@@ -1307,7 +1308,7 @@ struct WebFurnitureImportView: View {
     /// 데모 모드에서만: 예시 링크 넣기. 링크 복사하는 법 설명은 뺐다 (자리표시자 · 붙여넣기 버튼으로 충분, 11.22)
     @ViewBuilder private var help: some View {
         if AppConfig.shared.useMockData {
-            Button("데모: 예시 링크 넣기") {
+            Button("예시 링크 넣기 (데모)") {
                 link = MockBackend.demoProductURL
                 Task { await find() }
             }
@@ -1316,14 +1317,14 @@ struct WebFurnitureImportView: View {
     }
 
     private func foundCard(_ item: CatalogItem) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: DB.Space.m) {
+            HStack(alignment: .top, spacing: DB.Space.m) {
                 RemoteImage(uri: item.thumbnailUri, placeholderIcon: FurnitureRegisterView.icon(item.kind))
                     .frame(width: 110, height: 110)
                     .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).stroke(DB.line) }
-                VStack(alignment: .leading, spacing: 4) {
+                    .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
+                    .overlay { RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.line) }
+                VStack(alignment: .leading, spacing: DB.Space.xs) {
                     Label("3D 로 바로 가져올 수 있어요", systemImage: "checkmark.seal.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(DB.accent)
@@ -1336,11 +1337,11 @@ struct WebFurnitureImportView: View {
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: DB.Space.xs) {
                 Text("이름").font(.footnote.weight(.semibold)).foregroundStyle(DB.ink)
                 TextField(item.name, text: $name)
-                    .padding(10)
-                    .background(DB.field, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(DB.Space.m)
+                    .background(DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.s))
             }
             Button { Task { await add(item) } } label: {
                 if adding { ProgressView() } else { Text("내 가구에 넣기") }
@@ -1352,22 +1353,22 @@ struct WebFurnitureImportView: View {
                     .font(.footnote)
             }
         }
-        .padding(14)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).stroke(DB.line) }
+        .padding(DB.Space.l)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+        .overlay { RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.line) }
     }
 
     private func addedCard(_ item: CatalogItem) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: DB.Space.m) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(DB.accent)
+                .font(.largeTitle)
+                .foregroundStyle(DB.success)
             Text("내 가구에 넣었어요").font(.headline)
             Text(Self.addedMessage(name: name, item: item))
                 .font(.subheadline)
                 .foregroundStyle(DB.sub)
                 .multilineTextAlignment(.center)
-            HStack(spacing: 10) {
+            HStack(spacing: DB.Space.s) {
                 Button("다른 링크 가져오기") { reset() }
                     .buttonStyle(.dbSecondary)
                 Button("닫기") { dismiss() }
@@ -1375,21 +1376,21 @@ struct WebFurnitureImportView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 12)
+        .padding(.top, DB.Space.m)
     }
 
     private func notFoundCard(_ url: URL?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DB.Space.m) {
             Label(Self.notFoundTitle(canMake: onMakeFromPhoto != nil), systemImage: "wand.and.stars")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(DB.ink)
             if previewLoading {
-                HStack(spacing: 8) {
+                HStack(spacing: DB.Space.s) {
                     ProgressView()
                     Text("상품 정보를 읽는 중…").font(.footnote).foregroundStyle(DB.sub)
                 }
             } else if let p = preview {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: DB.Space.m) {
                     Group {
                         if let image = p.image {
                             Image(uiImage: image).resizable().scaledToFit()
@@ -1399,9 +1400,9 @@ struct WebFurnitureImportView: View {
                     }
                     .frame(width: 96, height: 96)
                     .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).stroke(DB.line) }
-                    VStack(alignment: .leading, spacing: 4) {
+                    .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+                    .overlay { RoundedRectangle(cornerRadius: DB.Radius.s).stroke(DB.line) }
+                    VStack(alignment: .leading, spacing: DB.Space.xs) {
                         Text(p.title ?? url?.host ?? "상품").font(.subheadline.weight(.semibold)).lineLimit(3)
                         if let host = url?.host {
                             Text(host).font(.caption).foregroundStyle(DB.sub)
@@ -1423,20 +1424,20 @@ struct WebFurnitureImportView: View {
                         .font(.caption)
                         .foregroundStyle(DB.sub)
                 } else if !previewLoading {
-                    Text("상품 사진을 가져오지 못했어요. 사진을 앨범에 저장한 뒤 ＋ › 사진으로 추가에서 만들 수 있어요.")
+                    Text("상품 사진을 가져오지 못했어요. 사진을 앨범에 저장한 뒤 ＋ 메뉴의 ‘사진으로 추가’에서 만들 수 있어요.")
                         .font(.caption)
                         .foregroundStyle(DB.sub)
                 }
             } else {
-                Text("상품 사진으로 3D 만들기는 마이페이지 › 내 가구 › 웹에서 가져오기에서 할 수 있어요.")
+                Text("상품 사진으로 3D 를 만들려면 마이페이지의 내 가구에서 ‘웹에서 가져오기’를 써 주세요.")
                     .font(.caption)
                     .foregroundStyle(DB.sub)
             }
         }
-        .padding(14)
+        .padding(DB.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).stroke(DB.line) }
+        .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+        .overlay { RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.line) }
     }
 
     static func notFoundTitle(canMake: Bool) -> String {
@@ -1445,7 +1446,7 @@ struct WebFurnitureImportView: View {
 
     static func addedMessage(name: String, item: CatalogItem) -> String {
         let shown = name.trimmed.isEmpty ? item.name : name.trimmed
-        return "\(shown) · 매물 3D 보기 › 내 가구에서 바로 놓아 볼 수 있어요"
+        return "\(shown). 매물을 3D 로 볼 때 ‘내 가구’에서 바로 놓아 볼 수 있어요"
     }
 
     private func reset() {

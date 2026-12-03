@@ -59,8 +59,8 @@ private struct BrowseMapContent: View {
                 MapPreviewCard(listing: selected.listing,
                                onOpen: { navigate(.listing(selected.listing.listingId)) },
                                onClose: { withAnimation { selectedId = nil } })
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, BottomSheet<EmptyView, EmptyView>.height(.collapsed, in: 0) + 10)
+                    .padding(.horizontal, DB.Space.m)
+                    .padding(.bottom, BottomSheet<EmptyView, EmptyView>.height(.collapsed, in: 0) + DB.Space.m)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -100,39 +100,43 @@ private struct BrowseMapContent: View {
     @ViewBuilder private func annotationView(_ c: MapCluster) -> some View {
         if c.pins.count == 1 {
             let l = c.pins[0].listing
-            PriceBubble(listing: l, selected: l.listingId == selectedId)
-                .onTapGesture {
-                    if selectedId == l.listingId {
-                        navigate(.listing(l.listingId))          // 한 번 더 누르면 상세
-                    } else {
-                        selectedId = l.listingId                 // 처음 누르면 미리보기 카드
-                        sheet = .collapsed
-                    }
+            Button {
+                if selectedId == l.listingId {
+                    navigate(.listing(l.listingId))              // 한 번 더 누르면 상세
+                } else {
+                    selectedId = l.listingId                     // 처음 누르면 미리보기 카드
+                    sheet = .collapsed
                 }
+            } label: {
+                PriceBubble(listing: l, selected: l.listingId == selectedId)
+            }
+            .buttonStyle(.plain)
         } else {
-            ClusterBubble(count: c.pins.count)
-                .onTapGesture {
-                    selectedId = nil
-                    zoom(into: c)
-                }
+            Button {
+                selectedId = nil
+                zoom(into: c)
+            } label: {
+                ClusterBubble(count: c.pins.count)
+            }
+            .buttonStyle(.plain)
         }
     }
 
     /// 빠른 필터 칩(홈과 같음) + 필터 버튼. 불러오는 중이면 아래에 작은 표시
     private var topBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DB.Space.xs) {
             HStack(spacing: 0) {
                 QuickFilterBar(query: $query, floating: true)
                 FilterButton(active: query.hasPriceLimit) { showFilter = true }
-                    .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
-                    .padding(.leading, 4)
-                    .padding(.trailing, 16)
+                    .dbShadow(.pin)
+                    .padding(.leading, DB.Space.xs)
+                    .padding(.trailing, DB.Space.l)
             }
             if loading {
-                ProgressView().padding(10).background(Color.white, in: Circle()).padding(.leading, 16)
+                ProgressView().padding(DB.Space.m).background(Color.white, in: Circle()).padding(.leading, DB.Space.l)
             }
         }
-        .padding(.top, 2)
+        .padding(.top, DB.Space.xxs)
     }
 
     private func sheetHeader(count: Int) -> some View {
@@ -141,7 +145,7 @@ private struct BrowseMapContent: View {
             Spacer()
             if sheet == .collapsed {
                 Button { sheet = .half } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: DB.Space.xxs) {
                         Text("목록 보기")
                         Image(systemName: "chevron.up")
                     }
@@ -151,15 +155,15 @@ private struct BrowseMapContent: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 6)
+        .padding(.horizontal, DB.Space.xl)
+        .padding(.bottom, DB.Space.s)
     }
 
     private func sheetList(visible: [ListingPin], unlocated: [Listing]) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let loadError, listings.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: DB.Space.s) {
                         EmptyStateView(icon: "wifi.exclamationmark", title: "매물을 불러오지 못했습니다", message: loadError)
                         Button("다시 시도") { Task { await load() } }.buttonStyle(.dbPill())
                     }
@@ -167,20 +171,20 @@ private struct BrowseMapContent: View {
                     EmptyStateView(icon: "map", title: "이 지역에 매물이 없습니다", message: "지도를 옮기거나 필터를 바꿔 보세요.")
                 }
                 ForEach(visible, id: \.listing.listingId) { p in
-                    ListingRow(listing: p.listing).padding(.vertical, 8)
+                    ListingRow(listing: p.listing).padding(.vertical, DB.Space.s)
                 }
                 if !unlocated.isEmpty {
                     Text("위치 확인 중인 매물 \(unlocated.count)건")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(DB.sub)
-                        .padding(.top, 12)
+                        .padding(.top, DB.Space.m)
                     ForEach(unlocated) { l in
-                        ListingRow(listing: l).padding(.vertical, 8)
+                        ListingRow(listing: l).padding(.vertical, DB.Space.s)
                     }
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .padding(.horizontal, DB.Space.xl)
+            .padding(.bottom, DB.Space.l)
         }
     }
 
@@ -255,7 +259,8 @@ private struct BrowseMapContent: View {
     }
 }
 
-/// 지도 가격 말풍선: 동그란 사진 · "3D"/"보/월"/"전세" · "1000/54". 3D 매물은 초록, 누른 핀은 검정으로 조금 크게
+/// 지도 가격 말풍선: 동그란 사진, "3D"/"보/월"/"전세", "1000/54". 3D 매물은 초록, 누른 핀은 검정으로 조금 크게.
+/// 지도 위라 글자는 caption2 이하로 두고, Dynamic Type 은 지도를 덮지 않는 데까지만 따른다
 struct PriceBubble: View {
     let listing: Listing
     var selected = false
@@ -264,29 +269,30 @@ struct PriceBubble: View {
     private var textColor: Color { selected || listing.isSpaceReady ? Color.white : DB.ink }
 
     var body: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 6) {
+        VStack(spacing: DB.Space.xxs) {
+            HStack(spacing: DB.Space.xs) {
                 RemoteImage(uri: listing.coverUri, placeholderIcon: "house")
                     .frame(width: 30, height: 30)
                     .clipShape(Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 2) {
-                        if listing.isSpaceReady { Image(systemName: "cube.fill").font(.system(size: 7, weight: .bold)) }
+                    HStack(spacing: DB.Space.xxs) {
+                        if listing.isSpaceReady { Image(systemName: "cube.fill") }
                         Text(listing.isSpaceReady ? "3D" : (Fmt.isJeonse(listing) ? "전세" : "보/월"))
                     }
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(textColor.opacity(0.8))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(textColor)
                     Text(Fmt.priceShort(listing))
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(textColor)
                 }
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 12)
-            .padding(.vertical, 4)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+            .padding(.leading, DB.Space.xs)
+            .padding(.trailing, DB.Space.m)
+            .padding(.vertical, DB.Space.xs)
             .background(fill, in: Capsule())
-            .shadow(color: Color.black.opacity(selected ? 0.35 : 0.2), radius: selected ? 6 : 4, y: 2)
+            .dbShadow(selected ? DB.Shadow.card : DB.Shadow.pin)
             Circle()
                 .fill(selected ? DB.ink : DB.accent)
                 .frame(width: 10, height: 10)
@@ -296,60 +302,59 @@ struct PriceBubble: View {
         .animation(.spring(response: 0.25, dampingFraction: 0.8), value: selected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Fmt.price(listing) + (listing.isSpaceReady ? ", 3D 공간 있음" : ""))
-        .accessibilityAddTraits(.isButton)
     }
 }
 
-/// 지도에서 핀을 누르면 뜨는 매물 카드: 사진 · 가격 · 방 정보 · 자세히 보기 (카드를 누르면 상세, ✕ 로 닫기, ♡ 저장)
+/// 지도에서 핀을 누르면 뜨는 매물 카드: 사진, 가격, 방 정보, 자세히 보기 (카드를 누르면 상세, 닫기 버튼, 하트로 저장)
 struct MapPreviewCard: View {
     let listing: Listing
     let onOpen: () -> Void
     let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             RemoteImage(uri: listing.coverUri, placeholderIcon: "house")
                 .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
                 .overlay(alignment: .topLeading) {
-                    if listing.isSpaceReady { ThreeDBadge().padding(5) }
+                    if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.xs) }
                 }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 if listing.agent?.isVerified == true { VerifiedBrokerBadge() }
-                Text(Fmt.price(listing)).font(.title3.weight(.heavy)).foregroundStyle(DB.ink).lineLimit(1)
+                Text(Fmt.price(listing)).font(.title3.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1)
                 Text(Fmt.cardFacts(listing).ifEmpty(" ")).font(.footnote).foregroundStyle(DB.ink).lineLimit(1)
                 Text(Fmt.cardSub(listing)).font(.caption).foregroundStyle(DB.sub).lineLimit(1)
-                HStack(spacing: 2) {
+                HStack(spacing: DB.Space.xxs) {
                     Text("자세히 보기")
                     Image(systemName: "chevron.right")
                 }
-                .font(.caption.weight(.bold))
-                .foregroundStyle(DB.accent)
-                .padding(.top, 2)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DB.accentInk)
+                .padding(.top, DB.Space.xxs)
             }
-            .padding(.trailing, 30)                 // 오른쪽 ✕ · ♡ 자리
+            .padding(.trailing, DB.minTap)          // 오른쪽 닫기와 하트 자리
             Spacer(minLength: 0)
         }
-        .padding(10)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
-        .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
-        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .padding(DB.Space.m)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.l))
+        .dbShadow(.card)
+        .contentShape(RoundedRectangle(cornerRadius: DB.Radius.l))
         .onTapGesture(perform: onOpen)
+        .accessibilityAddTraits(.isButton)
         .overlay(alignment: .topTrailing) {
             VStack(spacing: 0) {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(DB.sub)
-                        .frame(width: 32, height: 32)
+                        .frame(width: DB.minTap, height: DB.minTap)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("카드 닫기")
                 Spacer(minLength: 0)
-                HeartButton(listingId: listing.listingId, size: 20)
+                HeartButton(listingId: listing.listingId, font: .title3)
             }
-            .padding(4)
         }
         .accessibilityAction(named: "자세히 보기", onOpen)
     }
@@ -363,9 +368,9 @@ struct ClusterBubble: View {
             .font(.subheadline.weight(.bold))
             .foregroundStyle(Color.white)
             .frame(width: 40, height: 40)
-            .background(DB.accent.opacity(0.9), in: Circle())
+            .background(DB.accent, in: Circle())
             .overlay(Circle().stroke(Color.white, lineWidth: 2))
-            .shadow(color: Color.black.opacity(0.2), radius: 4, y: 2)
+            .dbShadow(.pin)
     }
 }
 
@@ -388,8 +393,8 @@ struct BottomSheet<Header: View, Content: View>: View {
             let target = Self.height(detent, in: full)
             let h = min(max(target - dragOffset, 90), full)
             VStack(spacing: 0) {
-                VStack(spacing: 10) {
-                    Capsule().fill(DB.line).frame(width: 40, height: 5).padding(.top, 8)
+                VStack(spacing: DB.Space.s) {
+                    Capsule().fill(DB.line).frame(width: 40, height: 5).padding(.top, DB.Space.s)
                     header
                 }
                 .frame(maxWidth: .infinity)
@@ -409,8 +414,8 @@ struct BottomSheet<Header: View, Content: View>: View {
             }
             .frame(height: h, alignment: .top)
             .background(Color.white)
-            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 20, topTrailingRadius: 20))
-            .shadow(color: Color.black.opacity(0.12), radius: 10, y: -2)
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: DB.Radius.l, topTrailingRadius: DB.Radius.l))
+            .dbShadow(.bar)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: detent)
         }

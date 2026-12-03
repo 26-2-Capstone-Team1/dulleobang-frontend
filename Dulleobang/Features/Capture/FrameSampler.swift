@@ -117,7 +117,7 @@ struct FrameSampler {
             if spanM < minSpanM {
                 return "벽을 따라 걸으면서 찍어 주세요 (이동 범위 \(String(format: "%.1f", spanM))/\(String(format: "%.0f", minSpanM)) m)"
             }
-            if turnHeavy { return "팁: 제자리에서 돌기보다 벽을 바라보며 옆으로 걸으면 3D 가 더 선명해요" }
+            if turnHeavy { return "벽을 바라보며 옆으로 걸으면 제자리에서 돌 때보다 3D 가 더 선명해요" }
             if covered < Self.yawBinCount { return "아직 비추지 않은 방향이 있어요 (\(covered)/\(Self.yawBinCount))" }
             if let floor = floorCoverage, floor < floorTarget {
                 return "이제 폰을 아래로 30~45° 기울여 걸어온 길의 바닥을 찍어 주세요 (바닥 \(Int((floor * 100).rounded()))%)"
@@ -156,7 +156,7 @@ enum CaptureAlert: String, CaseIterable, Equatable {
         switch self {
         case .trackingLost: return "위치를 놓쳤어요"
         case .tooDark: return "어두워서 사진이 흔들려요"
-        case .tooFast: return "너무 빨라요 · 사진이 흔들려요"
+        case .tooFast: return "너무 빨라서 사진이 흔들려요"
         case .manyBlurry: return "흔들린 사진이 많아요"
         case .featureless: return "무늬 없는 면만 보여요"
         case .tooClose: return "너무 가까워요"
@@ -172,7 +172,7 @@ enum CaptureAlert: String, CaseIterable, Equatable {
         case .tooDark: return "불을 켜거나 더 천천히 움직여 주세요"
         case .tooFast: return "천천히 움직여 주세요. 많이 흔들린 사진은 저장하지 않아요"
         case .manyBlurry: return "걸음을 줄이고, 돌 때는 더 천천히 돌아 주세요. 흔들린 사진은 저장하지 않아요"
-        case .featureless: return "가구 · 문 · 모서리가 함께 보이게 조금 물러나 비춰 주세요"
+        case .featureless: return "가구나 문, 모서리가 함께 보이게 조금 물러나 비춰 주세요"
         case .tooClose: return "한 걸음 물러나 넓게 비춰 주세요"
         case .standingStill: return "방을 따라 한 바퀴 걸으면서 찍어야 3D가 선명하게 나와요"
         case .lowPosture: return "쪼그려 앉거나 책상 밑은 찍지 않아도 돼요. 일어서서 찍어 주세요"
@@ -961,18 +961,18 @@ struct ObjectOrbitTracker {
             // 높이 든 채로 돌면 사진이 둘레로 세지지 않는다 (위에서 내려다본 사진). 반 바퀴를 넘긴 뒤에는 벽에 붙은 가구라
             // 내려다보라고 할 수도 있어서 여기서만 낮추라고 한다
             if Self.elevationDeg(camera.columns.3.xyz, c) > config.sideMaxElevationDeg {
-                return "폰을 낮춰 가구 옆모습을 비춰 주세요 — 의자는 좌석 높이쯤 (\(turned))"
+                return "폰을 낮춰 가구 옆모습을 비춰 주세요. 의자는 좌석 높이쯤이에요 (\(turned))"
             }
             return "가구를 화면 가운데에 두고 둘레를 옆으로 천천히 돌아 주세요 (\(turned))"
         }
         if arc < config.enoughArcDeg {                       // 반 바퀴는 넘었고 한 바퀴는 아직 (벽에 붙은 가구면 여기까지)
             let side = turn(camera: camera)
             if side == .here {
-                return "이쪽이 아직 안 찍혔어요 — 천천히 움직이며 찍어 주세요 (\(turned))"
+                return "이쪽이 아직 안 찍혔어요. 천천히 움직이며 찍어 주세요 (\(turned))"
                     + (top < config.topShotsWanted ? ". 위에서 내려다본 사진도 필요해요 (\(looked))" : "")
             }
-            let go = side == .left ? "아직 안 찍힌 쪽이 있어요 — 왼쪽으로 더 돌아 주세요"
-                : side == .right ? "아직 안 찍힌 쪽이 있어요 — 오른쪽으로 더 돌아 주세요" : "한 바퀴를 마저 돌아 주세요"
+            let go = side == .left ? "아직 안 찍힌 쪽이 있어요. 왼쪽으로 더 돌아 주세요"
+                : side == .right ? "아직 안 찍힌 쪽이 있어요. 오른쪽으로 더 돌아 주세요" : "한 바퀴를 마저 돌아 주세요"
             return "\(go) (\(turned)). "
                 + (top < config.topShotsWanted ? "벽에 붙어 못 돌면 폰을 높이 들어 위에서 내려다봐 주세요 (\(looked))" : "벽에 붙어 못 돌면 여기서 끝내도 돼요")
         }

@@ -18,7 +18,7 @@ private struct MyPageContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: DB.Space.l) {
                 header
                 shortcutTiles
                 CompareBanner(title: "내 가구로 맞는 방 찾기", subtitle: "관심 매물에 내 가구를 자동으로 놓아 비교해요")
@@ -58,9 +58,9 @@ private struct MyPageContent: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
+            .padding(.horizontal, DB.Space.xl)
+            .padding(.top, DB.Space.m)
+            .padding(.bottom, DB.Space.xxl)
         }
         .toolbar(.hidden, for: .navigationBar)
         .refreshable { await reload() }
@@ -73,7 +73,7 @@ private struct MyPageContent: View {
             Button("탈퇴하기", role: .destructive) { Task { await deleteAccount() } }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("계정과 내가 올린 매물 · 3D 파일 · 채팅이 서버에서 모두 삭제되고 되돌릴 수 없습니다.")
+            Text("계정, 내가 올린 매물, 3D 파일, 채팅을 서버에서 모두 지웁니다. 되돌릴 수 없습니다.")
         }
         .errorAlert($error)
     }
@@ -89,15 +89,15 @@ private struct MyPageContent: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: DB.Space.m) {
             Text(String(session.displayName.prefix(1)))
-                .font(.title3.weight(.heavy))
+                .font(.title3.weight(.bold))
                 .foregroundStyle(DB.accent)
                 .frame(width: 52, height: 52)
                 .background(DB.accentSoft, in: Circle())
                 .overlay(Circle().stroke(DB.accentLine))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: DB.Space.xs) {
                 Text(session.displayName).font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                 roleChip
             }
@@ -113,8 +113,8 @@ private struct MyPageContent: View {
         }
         .foregroundStyle(DB.ink)
         .buttonStyle(.plain)
-        .padding(.top, 28)
-        .padding(.bottom, 6)
+        .padding(.top, DB.Space.xxxl)
+        .padding(.bottom, DB.Space.s)
     }
 
     /// 이름 아래: 인증 중개사 / 심사 중 / 일반 회원
@@ -130,7 +130,7 @@ private struct MyPageContent: View {
 
     /// 바로가기 3칸: 관심 매물 · 내 가구 · 올린 매물 (누르면 그 목록)
     private var shortcutTiles: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: DB.Space.s) {
             tile(icon: "heart.fill", color: DB.danger, title: "관심 매물", value: session.favoriteIds.count, route: .favorites)
             tile(icon: "sofa", color: DB.accent, title: "내 가구", value: furnitureCount, route: .furniture)
             tile(icon: "house.fill", color: DB.ink, title: "올린 매물", value: myCount, route: .myListings)
@@ -139,14 +139,14 @@ private struct MyPageContent: View {
 
     private func tile(icon: String, color: Color, title: String, value: Int?, route: AppRoute) -> some View {
         NavigationLink(value: route) {
-            VStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 18, weight: .semibold)).foregroundStyle(color)
-                Text(value.map { "\($0)" } ?? "–").font(.title3.weight(.heavy)).foregroundStyle(DB.ink)
+            VStack(spacing: DB.Space.xs) {
+                Image(systemName: icon).font(.body.weight(.semibold)).foregroundStyle(color)
+                Text(value.map { "\($0)" } ?? " ").font(.title3.weight(.bold)).foregroundStyle(DB.ink)
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(DB.sub)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(DB.group, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.vertical, DB.Space.l)
+            .background(DB.group, in: RoundedRectangle(cornerRadius: DB.Radius.l))
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -154,31 +154,31 @@ private struct MyPageContent: View {
 
     /// 초록 "중개사 메뉴" 카드
     private func brokerCard(_ a: AgentProfile) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
             HStack {
                 Text("중개사 메뉴").font(.headline.weight(.bold)).foregroundStyle(DB.accent)
                 Spacer()
                 Button("매물 등록") { navigate(.register) }.buttonStyle(.dbPill(filled: true))
             }
-            Text("\(a.officeName ?? "중개사무소") 정보로 인증되어 있습니다.").font(.caption).foregroundStyle(DB.sub)
+            Text("\(a.officeName ?? "중개사무소") 정보로 인증을 받았습니다.").font(.caption).foregroundStyle(DB.sub)
             VStack(spacing: 0) {
                 NavigationLink(value: AppRoute.agentInfo) { NavRowLabel(title: "중개사 인증 정보 보기") }
-                Divider().padding(.horizontal, 16)
+                Divider().padding(.horizontal, DB.Space.l)
                 NavigationLink(value: AppRoute.myListings) {
                     NavRowLabel(title: "내가 올린 매물 보기", value: myCount.map { "\($0)개" }, valueColor: DB.accent)
                 }
             }
             .buttonStyle(.plain)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         }
-        .padding(16)
-        .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(DB.accentLine))
+        .padding(DB.Space.l)
+        .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.l))
+        .overlay(RoundedRectangle(cornerRadius: DB.Radius.l).stroke(DB.accentLine))
     }
 
     private func statusCard(title: String, message: String, color: Color) -> some View {
         NavigationLink(value: AppRoute.agentInfo) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: DB.Space.xs) {
                 HStack {
                     Text(title).font(.subheadline.weight(.bold)).foregroundStyle(color)
                     Spacer()
@@ -186,9 +186,9 @@ private struct MyPageContent: View {
                 }
                 Text(message).font(.caption).foregroundStyle(DB.sub).multilineTextAlignment(.leading)
             }
-            .padding(16)
+            .padding(DB.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 16))
+            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.l))
         }
         .buttonStyle(.plain)
     }
@@ -229,8 +229,8 @@ struct AgentVerifyView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: DB.Space.xxl) {
+                VStack(alignment: .leading, spacing: DB.Space.s) {
                     Text("중개사 인증").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                     // 매물은 인증 없이도 올릴 수 있다 (집주인 직접 등록). 인증은 '인증 중개사' 표시를 받는 절차
                     Text("인증을 받으면 올린 매물에\n‘인증 중개사’ 표시가 붙어요.").font(.subheadline).foregroundStyle(DB.sub)
@@ -243,9 +243,9 @@ struct AgentVerifyView: View {
                         .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 4)
-            .padding(.bottom, 24)
+            .padding(.horizontal, DB.Space.xxl)
+            .padding(.top, DB.Space.xs)
+            .padding(.bottom, DB.Space.xxl)
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
@@ -256,8 +256,8 @@ struct AgentVerifyView: View {
             }
             .buttonStyle(.dbPrimary)
             .disabled(!canSubmit)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
+            .padding(.horizontal, DB.Space.xxl)
+            .padding(.vertical, DB.Space.s)
             .background(Color.white)
         }
         .toolbar(.hidden, for: .tabBar)
@@ -273,11 +273,11 @@ struct AgentVerifyView: View {
 
     private var uploadBox: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12).fill(DB.field)
+            RoundedRectangle(cornerRadius: DB.Radius.m).fill(DB.field)
             if let img = docImage {
-                Image(uiImage: img).resizable().scaledToFit().padding(10)
+                Image(uiImage: img).resizable().scaledToFit().padding(DB.Space.m)
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: DB.Space.s) {
                     Image(systemName: "photo").font(.title2)
                     Text("업로드하기").font(.subheadline)
                 }
@@ -296,7 +296,7 @@ struct AgentVerifyView: View {
         if w < 640 || h < 480 {
             docImage = nil
             docData = nil
-            error = "사진이 너무 작습니다. 가로 640 · 세로 480픽셀 이상인 사진을 골라 주세요."
+            error = "사진이 너무 작습니다. 가로 640, 세로 480픽셀 이상인 사진을 골라 주세요."
             return
         }
         docImage = scaled
@@ -346,13 +346,13 @@ struct AgentInfoView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: DB.Space.xxl) {
+                VStack(alignment: .leading, spacing: DB.Space.s) {
                     Text("중개사 인증 정보").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                     Text(subtitle).font(.subheadline).foregroundStyle(DB.sub)
                 }
                 if let a = session.agent {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: DB.Space.s) {
                         badge(a)
                         infoRow("이름", a.name)
                         infoRow("중개사 번호", a.licenseNumber)
@@ -362,22 +362,22 @@ struct AgentInfoView: View {
                         if a.isRejected {
                             Button("다시 신청하기") { navigate.replaceTop(.agentVerify) }
                                 .buttonStyle(.dbPrimary)
-                                .padding(.top, 4)
+                                .padding(.top, DB.Space.xs)
                         } else {
                             Button("마이페이지로 돌아가기") { navigate.popToRoot() }
                                 .buttonStyle(.dbPrimary)
-                                .padding(.top, 4)
+                                .padding(.top, DB.Space.xs)
                         }
                     }
-                    .padding(16)
-                    .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(DB.Space.l)
+                    .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.l))
                 } else {
-                    EmptyStateView(icon: "person.text.rectangle", title: "인증 정보가 없습니다", message: "마이페이지 › 중개사 인증 신청에서 신청해 주세요.")
+                    EmptyStateView(icon: "person.text.rectangle", title: "인증 정보가 없습니다", message: "마이페이지의 ‘중개사 인증 신청’에서 신청해 주세요.")
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 4)
-            .padding(.bottom, 24)
+            .padding(.horizontal, DB.Space.xxl)
+            .padding(.top, DB.Space.xs)
+            .padding(.bottom, DB.Space.xxl)
         }
         .toolbar(.hidden, for: .tabBar)
         .task {
@@ -402,20 +402,20 @@ struct AgentInfoView: View {
         return Text(text)
             .font(.caption.weight(.bold))
             .foregroundStyle(a.isRejected ? DB.danger : DB.accent)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, DB.Space.m)
+            .padding(.vertical, DB.Space.s)
             .background(Color.white, in: Capsule())
     }
 
     private func infoRow(_ label: String, _ value: String?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).font(.caption.weight(.semibold)).foregroundStyle(DB.sub).frame(width: 64, alignment: .leading)
+        HStack(alignment: .firstTextBaseline, spacing: DB.Space.m) {
+            Text(label).font(.caption).foregroundStyle(DB.sub).frame(width: 64, alignment: .leading)
             Spacer(minLength: 0)
-            Text(value ?? "-").font(.subheadline.weight(.bold)).foregroundStyle(DB.ink).multilineTextAlignment(.trailing)
+            Text(value ?? "-").font(.subheadline).foregroundStyle(DB.ink).multilineTextAlignment(.trailing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, DB.Space.l)
+        .padding(.vertical, DB.Space.l)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 }
 
@@ -433,15 +433,15 @@ struct FavoritesView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text("관심 매물").font(.title2.weight(.bold)).foregroundStyle(DB.ink).padding(.bottom, 8)
+                Text("관심 매물").font(.title2.weight(.bold)).foregroundStyle(DB.ink).padding(.bottom, DB.Space.s)
                 if loading && items.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, DB.Space.huge)
                 } else if shown.isEmpty {
                     EmptyStateView(icon: "heart", title: "관심 매물이 없습니다",
-                                   message: loadError ?? "매물의 ♡ 를 눌러 저장해 두면 여기에서 모아 볼 수 있어요.")
+                                   message: loadError ?? "매물의 하트를 눌러 저장해 두면 여기에서 모아 볼 수 있어요.")
                 }
                 ForEach(shown) { l in
-                    ListingRow(listing: l).padding(.vertical, 10)
+                    ListingRow(listing: l).padding(.vertical, DB.Space.m)
                     Divider()
                 }
                 let comparable = shown.filter { $0.isSpaceReady }
@@ -450,11 +450,11 @@ struct FavoritesView: View {
                         Label("내 가구로 비교하기 (\(comparable.count)곳)", systemImage: "sofa")
                     }
                     .buttonStyle(.dbPrimary)
-                    .padding(.top, 20)
+                    .padding(.top, DB.Space.xl)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.horizontal, DB.Space.xl)
+            .padding(.bottom, DB.Space.xxl)
         }
         .toolbar(.hidden, for: .tabBar)
         .refreshable { await load() }
@@ -496,23 +496,23 @@ struct MyListingsView: View {
                     NavigationLink(value: AppRoute.register) { Text("매물 등록") }
                         .buttonStyle(.dbPill(filled: true))
                 }
-                .padding(.bottom, 8)
+                .padding(.bottom, DB.Space.s)
                 if loading && items.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, DB.Space.huge)
                 } else if items.isEmpty {
                     EmptyStateView(icon: "house", title: "올린 매물이 없습니다", message: loadError ?? "‘매물 등록’으로 첫 매물을 올려 보세요.")
                 }
                 ForEach(items) { l in
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: DB.Space.xs) {
                         ListingRow(listing: l)
-                        StatusBadge(status: l.space3DInfo?.status).padding(.leading, 86)
+                        StatusBadge(status: l.space3DInfo?.status).padding(.leading, ListingRow.thumb + DB.Space.m)
                     }
-                    .padding(.vertical, 10)
+                    .padding(.vertical, DB.Space.m)
                     Divider()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.horizontal, DB.Space.xl)
+            .padding(.bottom, DB.Space.xxl)
         }
         .toolbar(.hidden, for: .tabBar)
         .refreshable { await load() }
@@ -547,7 +547,7 @@ struct NotificationsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: DB.Space.m) {
                 Text("알림").font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                 if session.unreadRooms.isEmpty {
                     EmptyStateView(icon: "bell", title: "새 알림이 없습니다",
@@ -555,24 +555,24 @@ struct NotificationsView: View {
                 } else {
                     ForEach(session.unreadRooms) { r in
                         NavigationLink(value: AppRoute.chat(r.chatId)) {
-                            HStack(spacing: 12) {
+                            HStack(spacing: DB.Space.m) {
                                 Image(systemName: "message.fill").foregroundStyle(DB.accent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(r.counterpartName ?? "채팅") · 새 메시지 \(r.unreadCount ?? 0)개")
+                                VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                                    Text("\(r.counterpartName ?? "채팅"), 새 메시지 \(r.unreadCount ?? 0)개")
                                         .font(.subheadline.weight(.semibold)).foregroundStyle(DB.ink)
                                     Text(r.lastMessage ?? " ").font(.caption).foregroundStyle(DB.sub).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(DB.faint)
                             }
-                            .padding(12)
-                            .background(DB.group, in: RoundedRectangle(cornerRadius: 12))
+                            .padding(DB.Space.m)
+                            .background(DB.group, in: RoundedRectangle(cornerRadius: DB.Radius.m))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, DB.Space.xl)
         }
         .toolbar(.hidden, for: .tabBar)
         .task { await session.checkChats() }

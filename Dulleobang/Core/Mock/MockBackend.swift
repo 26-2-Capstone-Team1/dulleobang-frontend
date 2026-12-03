@@ -84,7 +84,7 @@ actor MockBackend {
     /// 설정 화면 표시용
     func summary() -> String {
         if let loadProblem { return loadProblem }
-        return "매물 \(db.listings.count) · 채팅 \(db.chats.count) · 가구 \(db.furniture.count)"
+        return "매물 \(db.listings.count), 채팅 \(db.chats.count), 가구 \(db.furniture.count)"
     }
 
     static func bundledSeed() throws -> MockSeed {
@@ -401,7 +401,7 @@ actor MockBackend {
             if ratio < 0.15 { return "프레임 정리 중" }
             if ratio < 0.4 { return "카메라 위치 보정 중" }
             if ratio < 0.85 { return "3D 공간 학습 중" }
-            return "벽 · 문 · 가구 인식 중"
+            return "벽, 문, 가구 인식 중"
         case "ROOM_STATE":
             return ratio < 0.5 ? "개인 가구 제거 중" : "빈 공간 복원 중"
         default:
@@ -537,7 +537,7 @@ actor MockBackend {
         }
         guard let name = fields["name"], !name.isEmpty, let license = fields["licenseNumber"], !license.isEmpty,
               let office = fields["officeName"], !office.isEmpty, let document else {
-            return fail(400, "이름 · 중개사 번호 · 사무소명 · 사업자 등록증을 모두 입력해 주세요")
+            return fail(400, "이름, 중개사 번호, 사무소명, 사업자 등록증을 모두 입력해 주세요")
         }
         let uri = saveFile(document, as: "agents/\(uid)/document.jpg")
         let now = Date()
@@ -965,7 +965,7 @@ actor MockBackend {
             return fail(400, "image 는 data:image/png;base64,… 형식의 PNG 여야 합니다")
         }
         let d = req.dimensions
-        guard d.width > 0, d.height > 0, d.depth > 0 else { return fail(400, "가구 크기(가로 · 높이 · 깊이)를 읽지 못했습니다") }
+        guard d.width > 0, d.height > 0, d.depth > 0 else { return fail(400, "가구 크기(가로, 높이, 깊이)를 읽지 못했습니다") }
         let id = nextId()
         let f = Furniture(furnitureId: id, name: req.name, category: nil, status: "RUNNING", modelUri: nil,
                           dimensions: d, boundingBox: nil, collisionMeshUri: nil,
@@ -1286,8 +1286,8 @@ actor MockBackend {
         }
         if has(["관리비", "인터넷", "공과금", "수도"]) {
             if let fee = listing?.maintenanceFee {
-                return fee == 0 ? "관리비는 따로 없고, 전기·가스만 사용한 만큼 나와요."
-                    : "관리비는 월 \(fee)만 원이고 인터넷·수도가 포함이에요. 전기·가스는 사용한 만큼 따로 나옵니다."
+                return fee == 0 ? "관리비는 따로 없고, 전기와 가스만 사용한 만큼 나와요."
+                    : "관리비는 월 \(fee)만 원이고 인터넷과 수도가 포함이에요. 전기와 가스는 사용한 만큼 따로 나와요."
             }
             return "관리비는 집주인분께 확인해서 바로 알려 드릴게요."
         }

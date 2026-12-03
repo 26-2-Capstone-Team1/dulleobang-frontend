@@ -60,17 +60,17 @@ struct SpaceViewerView: View {
             header
             ZStack {
                 ViewerWebView(controller: model.viewer)
-                VStack(spacing: 8) {
-                    HStack(alignment: .top, spacing: 8) {
+                VStack(spacing: DB.Space.s) {
+                    HStack(alignment: .top, spacing: DB.Space.s) {
                         if model.overlay && !model.dimensionsText.isEmpty {
                             Text(model.dimensionsText)
                                 .font(.caption2.monospacedDigit())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)             // 옆에 'AI로 만든 예상 모습' 이 같이 뜨면 두 줄로 꺾였다
                                 .foregroundStyle(Color.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.black.opacity(0.55), in: Capsule())
+                                .padding(.horizontal, DB.Space.m)
+                                .padding(.vertical, DB.Space.xs)
+                                .background(DB.scrim, in: Capsule())
                         }
                         Spacer(minLength: 0)
                         if model.isMovein { aiBadge }           // 가구를 뺀 모습은 AI 가 만든 예상이라고 밝힌다
@@ -85,7 +85,7 @@ struct SpaceViewerView: View {
                     }
                     modeSwitch
                 }
-                .padding(12)
+                .padding(DB.Space.m)
                 if model.mode == .walk && model.loading == nil {
                     // 눈높이 바: 오른쪽 가장자리에서 16 pt 안쪽, 세로 가운데, 높이의 40 %. 바는 그리기만 하고, 이 자리에서 시작한 터치는
                     // 뷰어(viewer.js)가 둘러보기 · 걷기로 넘기지 않고 손가락 높이를 알려 준다 → model.eyeTouch (SwiftUI 제스처는 3D 위에서 터치를 못 받음)
@@ -102,10 +102,10 @@ struct SpaceViewerView: View {
                         .font(.footnote.weight(.semibold))
                         .multilineTextAlignment(.center)
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 48)
+                        .padding(.horizontal, DB.Space.l)
+                        .padding(.vertical, DB.Space.m)
+                        .background(DB.toast, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+                        .padding(.horizontal, DB.minTap + DB.Space.xs)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                         .task {
@@ -126,8 +126,8 @@ struct SpaceViewerView: View {
                 walkHintShown = true
                 withAnimation {
                     walkHint = WalkOptions.current.scheme == "B"
-                        ? "왼쪽 엄지: 걷기 · 오른쪽 드래그: 둘러보기 · 바닥 탭: 이동 · 핀치: 줌 · 오른쪽 바: 눈높이"
-                        : "드래그: 둘러보기 · 바닥 탭: 이동 · 두 손가락: 걷기 · 핀치: 줌 · 오른쪽 바: 눈높이"
+                        ? "왼쪽 엄지로 걷고 오른쪽을 끌어 둘러봐요. 바닥을 누르면 그 자리로 가고, 두 손가락을 벌리면 커져요. 눈높이는 오른쪽 바로 바꿔요"
+                        : "끌어서 둘러보고 바닥을 누르면 그 자리로 가요. 두 손가락으로 끌면 걷고, 벌리면 커져요. 눈높이는 오른쪽 바로 바꿔요"
                 }
             }
             if myRoomStateId == nil {           // 전에 만들어 둔 내 입주 상태가 있으면 "입주 예상 보기"로 바로 갈 수 있게
@@ -181,7 +181,7 @@ struct SpaceViewerView: View {
         .overlay(alignment: .top) {
             if let t = model.toast {
                 ToastView(text: t)
-                    .padding(.top, 60)
+                    .padding(.top, DB.minTap + DB.Space.l)
                     .task(id: t) {
                         try? await Task.sleep(for: .seconds(2))
                         if model.toast == t { model.toast = nil }
@@ -193,42 +193,42 @@ struct SpaceViewerView: View {
     // MARK: - 헤더 · 하단 바
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(Color.white)
-                    .frame(width: 38, height: 38)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                    .frame(width: DB.minTap, height: DB.minTap)
+                    .background(DB.nightFill, in: Circle())
             }
             .accessibilityLabel("닫기")
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 if !route.subtitle.isEmpty {
-                    Text(route.subtitle).font(.caption2).foregroundStyle(Color.white.opacity(0.7))
+                    Text(route.subtitle).font(.caption2).foregroundStyle(DB.nightSub)
                 }
                 Text(route.title)                       // '입주 예상' 은 아래 [지금 모습 | 입주 예상] 과 AI 표시가 이미 알려 준다
                     .font(.headline.weight(.bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: DB.Space.xs)
             Button { model.resetView() } label: {
                 Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.white)
-                    .frame(width: 38, height: 38)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                    .frame(width: DB.minTap, height: DB.minTap)
+                    .background(DB.nightFill, in: Circle())
             }
             .accessibilityLabel("시점 초기화")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, DB.Space.m)
+        .padding(.vertical, DB.Space.s)
         .background(Color.black)
     }
 
     /// 아래 판: [지금 모습 | 입주 예상 AI] (입주 예상이 있을 때) + 이름 붙은 도구 칸 (중개사는 '가구 구분' 한 칸 더)
     private var bottomPanel: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: DB.Space.m) {
             if myRoomStateId != nil || model.isMovein { stateSwitch }
             HStack(spacing: 0) {
                 tool("치수", icon: "ruler", on: model.overlay) { model.overlay.toggle() }
@@ -240,10 +240,10 @@ struct SpaceViewerView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 6)
-        .background(Color(white: 0.07))
+        .padding(.horizontal, DB.Space.m)
+        .padding(.top, DB.Space.m)
+        .padding(.bottom, DB.Space.s)
+        .background(DB.night)
     }
 
     /// 지금 모습 ↔ 입주 예상 (내가 가구를 빼서 만든 모습 · AI 생성)
@@ -254,32 +254,33 @@ struct SpaceViewerView: View {
                 Task { if let id = myRoomStateId { await model.showRoomState(id) } }
             }
         }
-        .padding(3)
-        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .padding(DB.Space.xxs)
+        .background(DB.nightFill, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         .disabled(model.loading != nil)                 // 불러오는 중에 또 누르지 않게
     }
 
     private func stateButton(_ title: String, ai: Bool = false, on: Bool, action: @escaping () -> Void) -> some View {
         Button { if !on { action() } } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: DB.Space.xs) {
                 Text(title)
                 if ai {
-                    HStack(spacing: 1) {
+                    HStack(spacing: DB.Space.xxs) {
                         Image(systemName: "sparkles")
                         Text("AI")
                     }
-                    .font(.system(size: 9, weight: .heavy))
+                    .font(.caption2.weight(.bold))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .foregroundStyle(Color.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, DB.Space.xs)
+                    .padding(.vertical, DB.Space.xxs)
                     .background(DB.accent, in: Capsule())
                 }
             }
-            .font(.subheadline.weight(.bold))
-            .foregroundStyle(on ? DB.ink : Color.white.opacity(0.75))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(on ? DB.ink : DB.nightSub)
             .frame(maxWidth: .infinity)
-            .frame(height: 38)
-            .background(on ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .frame(height: DB.minTap)
+            .background(on ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: DB.Radius.s))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -290,11 +291,11 @@ struct SpaceViewerView: View {
     private func tool(_ title: String, icon: String, on: Bool = false, enabled: Bool = true,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: DB.Space.xs) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .frame(width: 46, height: 46)
-                    .background(on ? DB.accent : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    .background(on ? DB.accent : DB.nightFill, in: RoundedRectangle(cornerRadius: DB.Radius.m))
                 Text(title).font(.caption2.weight(.semibold)).lineLimit(1)
             }
             .foregroundStyle(Color.white)
@@ -312,19 +313,20 @@ struct SpaceViewerView: View {
             modeButton("둘러보기", .walk)
             modeButton("평면", .overview)
         }
-        .padding(3)
-        .background(Color.black.opacity(0.6), in: Capsule())
+        .padding(DB.Space.xxs)
+        .background(DB.scrim, in: Capsule())
     }
 
     private func modeButton(_ title: String, _ m: ViewMode) -> some View {
         let on = model.mode == m
         return Button { model.mode = m } label: {
             Text(title)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(on ? DB.ink : Color.white.opacity(0.8))
-                .padding(.horizontal, 18)
-                .padding(.vertical, 7)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(on ? DB.ink : DB.nightSub)
+                .padding(.horizontal, DB.Space.l)
+                .frame(minHeight: DB.minTap - DB.Space.xs)
                 .background(on ? Color.white : Color.clear, in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -333,38 +335,38 @@ struct SpaceViewerView: View {
     /// 입주 예상(가구를 뺀 모습)일 때: AI 가 만든 모습임을 밝힌다
     private var aiBadge: some View {
         Label("AI로 만든 예상 모습", systemImage: "sparkles")
-            .font(.caption.weight(.bold))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(Color.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(DB.accent.opacity(0.9), in: Capsule())
+            .padding(.horizontal, DB.Space.m)
+            .padding(.vertical, DB.Space.s)
+            .background(DB.accent, in: Capsule())
     }
 
     /// 배치한 내 가구 결과 한 줄
     private var placementPill: some View {
         let bad = model.placed.filter { !$0.ok }.count
-        return Label(bad == 0 ? "내 가구 \(model.placed.count)개 · 모두 들어가요" : "\(bad)개가 벽이나 가구에 부딪혀요",
+        return Label(bad == 0 ? "내 가구 \(model.placed.count)개가 모두 들어가요" : "\(bad)개가 벽이나 가구에 부딪혀요",
                      systemImage: bad == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-            .font(.caption.weight(.bold))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(Color.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background((bad == 0 ? Color.green : Color.red).opacity(0.85), in: Capsule())
+            .padding(.horizontal, DB.Space.m)
+            .padding(.vertical, DB.Space.s)
+            .background(bad == 0 ? DB.accent : DB.dangerFill, in: Capsule())
     }
 
 
     // MARK: - 카드
 
     private func selectedCard(_ item: PlacedItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
+            HStack(spacing: DB.Space.m) {
                 Image(systemName: item.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                    .foregroundStyle(item.ok ? Color.green : Color.red)
+                    .foregroundStyle(item.ok ? DB.success : DB.danger)
                     .font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                     Text(item.furniture.label).font(.subheadline.weight(.semibold))
-                    Text(model.describe(item)).font(.caption).foregroundStyle(item.ok ? Color.green : Color.red)
-                    Text(Fmt.dims(item.dims) + " · 끌어서 옮기기").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(model.describe(item)).font(.caption).foregroundStyle(item.ok ? DB.success : DB.danger)
+                    Text(Fmt.dims(item.dims) + ", 끌어서 옮기기").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { model.rotateSelected(by: -15) } label: { Image(systemName: "rotate.left") }
@@ -375,7 +377,7 @@ struct SpaceViewerView: View {
                     .accessibilityLabel("빼기")
             }
             // 높이(y축): 벽 선반 · 책상 위 스탠드처럼 띄워 놓기. 5 cm씩, 바닥 아래 · 천장 위로는 못 간다
-            HStack(spacing: 12) {
+            HStack(spacing: DB.Space.m) {
                 Image(systemName: "arrow.up.and.down").foregroundStyle(.secondary)
                 Text(item.elevation < 0.005 ? "바닥에 놓음" : "바닥에서 \(Int((item.elevation * 100).rounded()))cm 띄움")
                     .font(.caption.monospacedDigit())
@@ -393,17 +395,17 @@ struct SpaceViewerView: View {
             }
         }
         .buttonStyle(.bordered)
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .padding(DB.Space.m)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.l))
     }
 
     private func loadingCard(_ msg: String) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: DB.Space.s) {
             if let p = model.progress { ProgressView(value: p).frame(width: 200) } else { ProgressView() }
             Text(msg).font(.callout)
         }
-        .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .padding(DB.Space.xl)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 }
 
@@ -421,7 +423,7 @@ struct FurniturePickerSheet: View {
         NavigationStack {
             List {
                 if !loading && items.isEmpty {
-                    Text("등록된 가구가 없습니다. 오른쪽 위 ‘웹에서 가져오기’에 상품 링크를 넣거나, 마이페이지 › 내 가구에서 가구를 촬영해 주세요.")
+                    Text("등록된 가구가 없습니다. 오른쪽 위 ‘웹에서 가져오기’에 상품 링크를 넣거나 마이페이지의 내 가구에서 가구를 촬영해 주세요.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { f in
@@ -488,43 +490,43 @@ struct MeshPreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: DB.Space.m) {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.callout.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .frame(width: 38, height: 38)
-                        .background(Color.white.opacity(0.14), in: Circle())
+                        .frame(width: DB.minTap, height: DB.minTap)
+                        .background(DB.nightFill, in: Circle())
                 }
                 .accessibilityLabel("닫기")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("3D 파일 열어 보기").font(.caption2).foregroundStyle(Color.white.opacity(0.7))
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                    Text("3D 파일 열어 보기").font(.caption2).foregroundStyle(DB.nightSub)
                     Text(item.name).font(.headline.weight(.bold)).foregroundStyle(Color.white).lineLimit(1)
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: DB.Space.xs)
                 Button { viewer.call("resetView") } label: {
                     Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .frame(width: 38, height: 38)
-                        .background(Color.white.opacity(0.14), in: Circle())
+                        .frame(width: DB.minTap, height: DB.minTap)
+                        .background(DB.nightFill, in: Circle())
                 }
                 .accessibilityLabel("시점 초기화")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, DB.Space.l)
+            .padding(.vertical, DB.Space.m)
             .background(Color.black)
             ZStack {
                 ViewerWebView(controller: viewer)
-                VStack(spacing: 8) {
+                VStack(spacing: DB.Space.s) {
                     HStack {
                         if !sizeText.isEmpty {
                             Text(sizeText)
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(Color.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.black.opacity(0.55), in: Capsule())
+                                .padding(.horizontal, DB.Space.m)
+                                .padding(.vertical, DB.Space.xs)
+                                .background(DB.scrim, in: Capsule())
                         }
                         Spacer(minLength: 0)
                     }
@@ -536,14 +538,14 @@ struct MeshPreviewView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 220)
                 }
-                .padding(12)
+                .padding(DB.Space.m)
                 if let loading {
-                    VStack(spacing: 10) {
+                    VStack(spacing: DB.Space.s) {
                         if let p = progress { ProgressView(value: p).frame(width: 200) } else { ProgressView() }
                         Text(loading).font(.callout)
                     }
-                    .padding(20)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(DB.Space.xl)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
                 }
             }
         }
@@ -569,10 +571,10 @@ struct MeshPreviewView: View {
                 error = "파일을 열지 못했습니다" + (message.isEmpty ? "" : ": \(message)")
                 loading = nil
             case .crashed:
-                error = "파일이 너무 커서 3D 뷰어가 멈췄습니다 (이 기기의 메모리가 모자람). 삼각형 수 · 텍스처 크기를 줄인 파일로 다시 해 보세요."
+                error = "파일이 너무 커서 3D 뷰어가 멈췄습니다 (이 기기의 메모리가 모자람). 삼각형 수와 텍스처 크기를 줄인 파일로 다시 해 보세요."
                 loading = nil
             case .bounds(let lo, let hi):
-                sizeText = String(format: "%.2f × %.2f m · 높이 %.2f m", hi.x - lo.x, hi.z - lo.z, hi.y - lo.y)
+                sizeText = String(format: "%.2f × %.2f m, 높이 %.2f m", hi.x - lo.x, hi.z - lo.z, hi.y - lo.y)
             case .mode(let m):
                 if let v = ViewMode(rawValue: m) { mode = v }
             default:
@@ -640,19 +642,19 @@ struct EyeHeightSlider: View {
             let y = (1 - Self.position(of: shown, top: maxHeight)) * H
             let tickY = (1 - Self.position(of: Self.defaultHeight, top: maxHeight)) * H
             ZStack {
-                Capsule().fill(Color.white.opacity(0.6)).frame(width: 6, height: H).position(x: cx, y: H / 2)
+                Capsule().fill(DB.nightSub).frame(width: 6, height: H).position(x: cx, y: H / 2)
                 if Self.defaultHeight <= maxHeight {
                     Capsule().fill(Color.white).frame(width: 16, height: 2).position(x: cx, y: tickY)    // 기본값 1.5 m 눈금
                 }
                 Circle().fill(Color.white).frame(width: 22, height: 22)
-                    .shadow(color: Color.black.opacity(0.35), radius: 3)
+                    .dbShadow(.pin)
                     .position(x: cx, y: y)
                 Text(String(format: "%.2f m", shown))
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(Color.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.6), in: Capsule())
+                    .padding(.horizontal, DB.Space.s)
+                    .padding(.vertical, DB.Space.xs)
+                    .background(DB.scrim, in: Capsule())
                     .fixedSize()
                     .position(x: -30, y: y)                         // 손잡이 왼쪽 (바는 화면 오른쪽 끝)
                     .opacity(active ? 1 : 0)                        // 조절할 때만 — 늘 떠 있으면 3D 치수 라벨(수납장 등) 위에 겹쳤다 (11.22)

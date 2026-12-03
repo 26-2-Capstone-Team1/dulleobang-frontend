@@ -56,7 +56,7 @@ struct ListingRegisterView: View {
             case .basics: return "기본 정보"
             case .price: return "가격"
             case .room: return "방 정보"
-            case .media: return "사진 · 3D"
+            case .media: return "사진과 3D"
             case .review: return "확인"
             }
         }
@@ -159,8 +159,8 @@ struct ListingRegisterView: View {
             progressHeader
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 26) {
-                        VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: DB.Space.xxl) {
+                        VStack(alignment: .leading, spacing: DB.Space.xs) {
                             Text(headline).font(.title2.weight(.bold)).foregroundStyle(DB.ink)
                             Text(subtitle).font(.subheadline).foregroundStyle(DB.sub)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -174,9 +174,9 @@ struct ListingRegisterView: View {
                         case .review: reviewStep
                         }
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 18)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, DB.Space.xxl)
+                    .padding(.top, DB.Space.xl)
+                    .padding(.bottom, DB.Space.xxl)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: step) { _, _ in proxy.scrollTo("top", anchor: .top) }
@@ -207,8 +207,8 @@ struct ListingRegisterView: View {
 
     /// 위: 5칸 진행 막대 + 단계 이름 (지금 단계는 초록)
     private var progressHeader: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 4) {
+        VStack(spacing: DB.Space.xs) {
+            HStack(spacing: DB.Space.xs) {
                 ForEach(Step.allCases, id: \.self) { s in
                     Capsule()
                         .fill(s.rawValue <= step.rawValue ? DB.accent : DB.line)
@@ -218,15 +218,15 @@ struct ListingRegisterView: View {
             HStack(spacing: 0) {
                 ForEach(Step.allCases, id: \.self) { s in
                     Text(s.title)
-                        .font(.caption2.weight(s == step ? .bold : .medium))
-                        .foregroundStyle(s == step ? DB.accent : DB.faint)
+                        .font(.caption2.weight(s == step ? .bold : .regular))
+                        .foregroundStyle(s == step ? DB.accentInk : DB.sub)
                         .frame(maxWidth: .infinity)
                 }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
+        .padding(.horizontal, DB.Space.xl)
+        .padding(.top, DB.Space.s)
+        .padding(.bottom, DB.Space.xs)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Step.allCases.count)단계 중 \(step.rawValue + 1)단계, \(step.title)")
     }
@@ -246,16 +246,16 @@ struct ListingRegisterView: View {
         case .basics: return "주소와 방 종류부터 알려 주세요."
         case .price: return "만원 단위로 적어 주세요."
         case .room: return "전용면적만 꼭 필요하고 나머지는 선택이에요."
-        case .media: return "촬영본으로 3D 공간 · 실측 치수 · 평면도가 자동으로 만들어져요. 사진은 따로 골라도 돼요."
+        case .media: return "촬영하면 3D 공간과 실측 치수, 평면도를 자동으로 만들어요. 사진은 따로 골라도 돼요."
         case .review: return "등록하면 사진과 촬영본이 올라가고 3D 공간 생성이 시작돼요."
         }
     }
 
     private var basicsStep: some View {
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: DB.Space.xxl) {
             ownerCard
             if createdId != nil {
-                Label("매물 정보는 저장되었습니다. 남은 업로드를 이어서 진행합니다.", systemImage: "checkmark.circle.fill")
+                Label("매물 정보는 저장했습니다. 남은 업로드를 이어서 진행합니다.", systemImage: "checkmark.circle.fill")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(DB.accent)
             }
@@ -275,11 +275,11 @@ struct ListingRegisterView: View {
     }
 
     private var priceStep: some View {
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: DB.Space.xxl) {
             FieldBlock(title: "가격", subtitle: "만원 단위") {
                 SegmentedPills(options: [(value: "MONTHLY", label: "월세"), (value: "JEONSE", label: "전세")],
                                selection: $dealType)
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     DBTextField(placeholder: "보증금", text: $deposit, keyboard: .numberPad)
                     if dealType == "MONTHLY" {
                         DBTextField(placeholder: "월세", text: $monthly, keyboard: .numberPad)
@@ -290,31 +290,31 @@ struct ListingRegisterView: View {
                         .font(.caption).foregroundStyle(DB.sub)
                 }
             }
-            FieldBlock(title: "관리비", subtitle: "만원 단위 · 비워 두면 ‘관리비 협의’로 표시됩니다") {
+            FieldBlock(title: "관리비", subtitle: "만원 단위입니다. 비워 두면 ‘관리비 협의’로 보입니다") {
                 DBTextField(placeholder: "예: 5", text: $fee, keyboard: .numberPad)
             }
         }
     }
 
     private var roomStep: some View {
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: DB.Space.xxl) {
             FieldBlock(title: "면적") {
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     DBTextField(placeholder: "전용면적", text: $areaText, keyboard: .decimalPad)
                     SegmentedPills(options: [(value: AreaUnit.sqm, label: "m²"), (value: AreaUnit.pyeong, label: "평")],
-                                   selection: $areaUnit, height: 34)
+                                   selection: $areaUnit)
                         .frame(width: 112)
                 }
                 DBTextField(placeholder: "공급면적 (선택)", text: $supplyText, keyboard: .decimalPad)
             }
             FieldBlock(title: "층") {
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     DBTextField(placeholder: "해당층", text: $floorText, keyboard: .numbersAndPunctuation)
                     DBTextField(placeholder: "건물층", text: $totalFloorsText, keyboard: .numberPad)
                 }
             }
             FieldBlock(title: "방 수 / 욕실 수") {
-                HStack(spacing: 10) {
+                HStack(spacing: DB.Space.s) {
                     DBTextField(placeholder: "방 수", text: $roomsText, keyboard: .numberPad)
                     DBTextField(placeholder: "욕실 수", text: $bathsText, keyboard: .numberPad)
                 }
@@ -325,9 +325,9 @@ struct ListingRegisterView: View {
                     DatePicker("입주 가능일", selection: $moveInDate, in: Date()..., displayedComponents: .date)
                         .datePickerStyle(.compact)
                         .environment(\.locale, Locale(identifier: "ko_KR"))
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, DB.Space.l)
                         .frame(height: 50)
-                        .background(DB.field, in: RoundedRectangle(cornerRadius: 12))
+                        .background(DB.field, in: RoundedRectangle(cornerRadius: DB.Radius.m))
                 }
             }
             FieldBlock(title: "옵션", subtitle: "있는 것을 모두 눌러 주세요") {
@@ -344,12 +344,12 @@ struct ListingRegisterView: View {
     }
 
     private var mediaStep: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            VStack(alignment: .leading, spacing: 14) { capturePanel }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+        VStack(alignment: .leading, spacing: DB.Space.xxl) {
+            VStack(alignment: .leading, spacing: DB.Space.m) { capturePanel }
+            VStack(alignment: .leading, spacing: DB.Space.s) {
+                HStack(alignment: .firstTextBaseline, spacing: DB.Space.xs) {
                     Text("사진").font(.title3.weight(.bold)).foregroundStyle(DB.ink)
-                    Text("선택 · 최대 \(AppConfig.shared.maxListingPhotos)장").font(.caption).foregroundStyle(DB.sub)
+                    Text("선택, 최대 \(AppConfig.shared.maxListingPhotos)장").font(.caption).foregroundStyle(DB.sub)
                 }
                 imagePanel
             }
@@ -357,9 +357,9 @@ struct ListingRegisterView: View {
     }
 
     private var reviewStep: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("세입자에게 이렇게 보여요").font(.caption.weight(.bold)).foregroundStyle(DB.accent)
+        VStack(alignment: .leading, spacing: DB.Space.xl) {
+            VStack(alignment: .leading, spacing: DB.Space.s) {
+                Text("세입자에게 이렇게 보여요").font(.footnote).foregroundStyle(DB.sub)
                 previewCard
                 if captured != nil {
                     Text("3D 표시는 촬영본으로 3D 공간이 만들어지면 붙어요.").font(.caption).foregroundStyle(DB.sub)
@@ -380,17 +380,17 @@ struct ListingRegisterView: View {
                 InfoRow(label: "입주 가능일", value: Fmt.available(draftListing.availableFrom))
                 InfoRow(label: "옵션", value: optionSummary)
             }
-            reviewSection("사진 · 3D", .media) {
+            reviewSection("사진과 3D", .media) {
                 InfoRow(label: "공간 촬영", value: captureSummary)
                 InfoRow(label: "사진", value: selectedOrder.isEmpty ? "없음" : "\(selectedOrder.count)장")
             }
             if selectedOrder.isEmpty && createdId == nil {
                 Label("사진이 없으면 매물이 공개되지 않아요. 사진을 한 장 이상 골라 주세요", systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(DB.warning)
             }
             if createdId != nil {
-                Label("매물 정보는 저장되었습니다. 남은 업로드를 이어서 진행합니다.", systemImage: "checkmark.circle.fill")
+                Label("매물 정보는 저장했습니다. 남은 업로드를 이어서 진행합니다.", systemImage: "checkmark.circle.fill")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(DB.accent)
             }
@@ -404,12 +404,12 @@ struct ListingRegisterView: View {
 
     private var captureSummary: String {
         guard let c = captured else { return "없음" }
-        return "\(c.frameCount)장 · " + (captureUploaded ? "업로드 완료" : "등록할 때 업로드")
+        return "\(c.frameCount)장, " + (captureUploaded ? "업로드 완료" : "등록할 때 업로드")
     }
 
     /// 확인 단계 묶음: 제목 + [수정] (그 단계로 돌아가기 · 매물 정보를 이미 저장했으면 막는다)
     private func reviewSection<C: View>(_ title: String, _ target: Step, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
             HStack {
                 Text(title).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
                 Spacer()
@@ -420,15 +420,15 @@ struct ListingRegisterView: View {
             }
             content()
         }
-        .padding(16)
+        .padding(DB.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DB.group, in: RoundedRectangle(cornerRadius: 14))
+        .background(DB.group, in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 
     /// 세입자에게 보일 카드 그대로 (첫 사진 · 가격 · 방 정보)
     private var previewCard: some View {
         let l = draftListing
-        return HStack(spacing: 14) {
+        return HStack(spacing: DB.Space.m) {
             Group {
                 if let first = orderedPhotos.first {
                     Image(uiImage: first.thumb).resizable().scaledToFill()
@@ -437,18 +437,18 @@ struct ListingRegisterView: View {
                 }
             }
             .frame(width: 110, height: 84)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(Fmt.price(l)).font(.headline.weight(.heavy)).foregroundStyle(DB.ink).lineLimit(1)
+            .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                Text(Fmt.price(l)).font(.headline.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1)
                 Text(Fmt.cardFacts(l).ifEmpty(" ")).font(.footnote).foregroundStyle(DB.ink).lineLimit(1)
                 Text(Fmt.cardSub(l)).font(.caption).foregroundStyle(DB.sub).lineLimit(1)
                 if session.isBroker { VerifiedBrokerBadge() }
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(DB.line))
+        .padding(DB.Space.m)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.l))
+        .overlay(RoundedRectangle(cornerRadius: DB.Radius.l).stroke(DB.line))
     }
 
     /// 입력한 값으로 만든 미리보기용 매물 (실제 등록 요청은 buildRequest)
@@ -467,40 +467,40 @@ struct ListingRegisterView: View {
     // MARK: - 등록 명의
 
     private var ownerCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("등록 명의").font(.caption.weight(.bold)).foregroundStyle(DB.accent)
+        VStack(alignment: .leading, spacing: DB.Space.xs) {
+            HStack(spacing: DB.Space.xs) {
+                Text("등록 명의").font(.caption).foregroundStyle(DB.sub)
                 if session.isBroker { VerifiedBrokerBadge() }
             }
             if session.isBroker {
                 Text(session.agent?.name ?? session.displayName).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
-                let line = [session.agent?.officeName, session.agent?.licenseNumber].compactMap { $0 }.joined(separator: " · ")
+                let line = [session.agent?.officeName, session.agent?.licenseNumber].compactMap { $0 }.joined(separator: ", ")
                 if !line.isEmpty { Text(line).font(.caption).foregroundStyle(DB.sub) }
             } else {
                 Text(session.displayName).font(.headline.weight(.bold)).foregroundStyle(DB.ink)
-                Text("집주인 직접 등록 · 중개사 인증을 받으면 ‘인증 중개사’로 표시됩니다")
+                Text("집주인 직접 등록입니다. 중개사 인증을 받으면 ‘인증 중개사’ 표시가 붙습니다")
                     .font(.caption).foregroundStyle(DB.sub)
             }
         }
-        .padding(16)
+        .padding(DB.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DB.group, in: RoundedRectangle(cornerRadius: 14))
+        .background(DB.group, in: RoundedRectangle(cornerRadius: DB.Radius.m))
     }
 
     // MARK: - 공간 촬영
 
     @ViewBuilder private var capturePanel: some View {
         if let c = captured {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: DB.Space.s) {
                 Label("공간 촬영 완료", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(DB.accent)
-                Text("\(c.frameCount)장 · \(String(format: "%.0f", c.sizeMB)) MB · LiDAR 깊이 \(c.hasDepth ? "✓" : "없음") · 방 구조 \(c.hasRoomPlan ? "✓" : "없음")")
+                Text("\(c.frameCount)장, \(String(format: "%.0f", c.sizeMB)) MB, LiDAR 깊이 \(c.hasDepth ? "있음" : "없음"), 방 구조 \(c.hasRoomPlan ? "있음" : "없음")")
                     .font(.caption).foregroundStyle(DB.ink)
-                Text(captureUploaded ? "업로드 완료 · 3D 공간 생성이 시작되었습니다."
-                                     : "매물을 등록하면 촬영본이 업로드되고 3D 공간 생성이 시작됩니다.")
+                Text(captureUploaded ? "업로드했습니다. 3D 공간을 만들기 시작했습니다."
+                                     : "매물을 등록하면 촬영본을 올리고 3D 공간을 만들기 시작합니다.")
                     .font(.caption).foregroundStyle(DB.sub)
                 if !captureUploaded {
-                    HStack(spacing: 8) {
+                    HStack(spacing: DB.Space.s) {
                         Button("다시 촬영") {
                             discardCapture()
                             showCapture = true
@@ -511,43 +511,40 @@ struct ListingRegisterView: View {
                     .disabled(isSubmitting)
                 }
             }
-            .padding(16)
+            .padding(DB.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 14))
+            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         } else {
             Button {
                 showCapture = true
             } label: {
-                VStack(spacing: 8) {
+                VStack(spacing: DB.Space.s) {
                     Image(systemName: "camera.viewfinder")
-                        .font(.system(size: 26, weight: .semibold))
+                        .font(.title2.weight(.semibold))
                         .foregroundStyle(Color.white)
                         .frame(width: 58, height: 58)
                         .background(DB.accent, in: Circle())
                     Text("공간 촬영 시작하기").font(.headline.weight(.bold)).foregroundStyle(DB.accent)
-                    Text(RoomPlanController.isSupported ? "2~3분 · 실측 치수와 벽 · 문 · 창 구조까지 저장돼요"
-                                                        : "2~3분 · LiDAR 가 없는 기기라 사진과 카메라 위치만 저장돼요")
+                    Text(RoomPlanController.isSupported ? "2~3분 걸려요. 실측 치수와 벽, 문, 창 구조까지 저장해요"
+                                                        : "2~3분 걸려요. LiDAR 가 없는 기기라 사진과 카메라 위치만 저장해요")
                         .font(.caption).foregroundStyle(DB.sub).multilineTextAlignment(.center)
                 }
-                .padding(.vertical, 24)
-                .padding(.horizontal, 16)
+                .padding(.vertical, DB.Space.xxl)
+                .padding(.horizontal, DB.Space.l)
                 .frame(maxWidth: .infinity)
-                .background(DB.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18)
-                    .strokeBorder(DB.accent.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
+                .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.l))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             // 촬영 화면 시작 전 안내와 같은 세 가지 (예전 6줄 안내 대신 · 나머지는 촬영 화면 안내가 맡는다)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: DB.Space.s) {
                 ForEach(PreScanChecklist.items(for: .room)) { item in
-                    HStack(spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: DB.Space.m) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(DB.accent)
-                            .frame(width: 34, height: 34)
-                            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: 10))
-                        Text(item.text).font(.subheadline.weight(.medium)).foregroundStyle(DB.ink)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DB.accentInk)
+                            .frame(width: 24)
+                        Text(item.text).font(.subheadline).foregroundStyle(DB.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -564,7 +561,7 @@ struct ListingRegisterView: View {
     // MARK: - 이미지 선택
 
     @ViewBuilder private var imagePanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DB.Space.xs) {
             tip("방 전체가 보이는 사진을 먼저 골라 주세요. 고른 순서대로 상세 화면에 보여요.")
         }
         PhotosPicker(selection: $pickerItems, maxSelectionCount: AppConfig.shared.maxListingPhotos,
@@ -576,7 +573,7 @@ struct ListingRegisterView: View {
         }
         .disabled(isSubmitting)
         if loadingPhotos {
-            HStack(spacing: 8) {
+            HStack(spacing: DB.Space.s) {
                 ProgressView()
                 Text("사진 불러오는 중…").font(.caption).foregroundStyle(DB.sub)
             }
@@ -585,9 +582,9 @@ struct ListingRegisterView: View {
     }
 
     private var photoGrid: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DB.Space.s) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                     Text("상세 사진 선택").font(.headline.weight(.bold)).foregroundStyle(DB.ink)
                     Text("\(photos.count)장 중 \(selectedOrder.count)장 표시").font(.caption).foregroundStyle(DB.sub)
                 }
@@ -597,7 +594,7 @@ struct ListingRegisterView: View {
             }
             Text("체크한 사진만 상세 페이지의 메인 사진과 썸네일 목록에 표시됩니다. 번호 순서대로 보여요.")
                 .font(.caption).foregroundStyle(DB.sub)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: DB.Space.s), count: 3), spacing: DB.Space.s) {
                 ForEach(photos) { p in photoTile(p) }
             }
         }
@@ -615,27 +612,27 @@ struct ListingRegisterView: View {
                     .aspectRatio(1, contentMode: .fit)
                     .overlay { Image(uiImage: p.thumb).resizable().scaledToFill() }
                     .clipped()
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                     Text(p.name).font(.caption2.weight(.semibold)).foregroundStyle(DB.ink).lineLimit(1)
                     Text("\(p.sizeKB)KB").font(.caption2).foregroundStyle(DB.sub)
                 }
-                .padding(6)
+                .padding(DB.Space.s)
             }
             .background(Color.white)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(order != nil ? DB.ink : DB.line, lineWidth: order != nil ? 2 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+            .overlay(RoundedRectangle(cornerRadius: DB.Radius.s).stroke(order != nil ? DB.ink : DB.line, lineWidth: order != nil ? 2 : 1))
             .overlay(alignment: .topTrailing) {
                 ZStack {
                     if let order {
                         Circle().fill(DB.ink)
                         Text("\(order + 1)").font(.caption2.weight(.bold)).foregroundStyle(Color.white)
                     } else {
-                        Circle().fill(Color.white.opacity(0.85))
+                        Circle().fill(Color.white)
                         Circle().stroke(DB.line)
                     }
                 }
                 .frame(width: 22, height: 22)
-                .padding(6)
+                .padding(DB.Space.s)
             }
         }
         .buttonStyle(.plain)
@@ -669,32 +666,29 @@ struct ListingRegisterView: View {
     // MARK: - 공통 조각
 
     private func tip(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("·").font(.caption.weight(.bold))
-            Text(text).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-        }
-        .foregroundStyle(DB.ink.opacity(0.8))
+        Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(DB.sub)
     }
 
     private func dashedBox(title: String, message: String, icon: String) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DB.Space.s) {
             Image(systemName: icon).font(.title2).foregroundStyle(DB.accent)
             Text(title).font(.subheadline.weight(.bold)).foregroundStyle(DB.ink)
             Text(message).font(.caption).foregroundStyle(DB.sub).multilineTextAlignment(.center)
         }
-        .padding(.vertical, 22)
-        .padding(.horizontal, 16)
+        .padding(.vertical, DB.Space.xxl)
+        .padding(.horizontal, DB.Space.l)
         .frame(maxWidth: .infinity)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DB.line, style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])))
+        .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+        .overlay(RoundedRectangle(cornerRadius: DB.Radius.m).strokeBorder(DB.line, style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])))
         .contentShape(Rectangle())
     }
 
     /// 아래 버튼: [이전] [다음] · 마지막 단계는 [이전] [매물 등록하기] (업로드 중이면 진행률)
     private var bottomBar: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: DB.Space.xs) {
             if let stage {
-                HStack(spacing: 8) {
+                HStack(spacing: DB.Space.s) {
                     if let progress { ProgressView(value: progress).frame(width: 120) } else { ProgressView() }
                     Text(stage + (progress.map { " \(Int($0 * 100))%" } ?? "")).font(.caption).foregroundStyle(DB.sub)
                 }
@@ -703,7 +697,7 @@ struct ListingRegisterView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DB.danger)
             }
-            HStack(spacing: 10) {
+            HStack(spacing: DB.Space.s) {
                 if step != .basics {
                     Button("이전") { go(to: Step(rawValue: step.rawValue - 1) ?? .basics) }
                         .buttonStyle(.dbSecondary)
@@ -719,13 +713,13 @@ struct ListingRegisterView: View {
                     .buttonStyle(.dbPrimary)
                     .disabled(!canSubmit)
                 } else {
-                    Button(step == .media ? "다음 · 확인하기" : "다음") { next() }
+                    Button(step == .media ? "확인하기" : "다음") { next() }
                         .buttonStyle(.dbPrimary)
                 }
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        .padding(.horizontal, DB.Space.xxl)
+        .padding(.vertical, DB.Space.s)
         .background(Color.white)
     }
 
@@ -781,7 +775,7 @@ struct ListingRegisterView: View {
                     return
                 }
                 guard var req = buildRequest() else {
-                    error = "주소 · 가격 · 면적을 확인해 주세요"
+                    error = "주소, 가격, 면적을 확인해 주세요"
                     return
                 }
                 stage = "주소 위치 확인 중"
@@ -829,7 +823,7 @@ struct ListingRegisterView: View {
         } catch {
             stage = nil
             progress = nil
-            if !error.isCancellation { self.error = error.validationAwareMessage(hint: "입력한 값 중 서버가 받지 못하는 것이 있습니다. 주소는 200자까지이고, 월세 매물은 월세가 1만원 이상이어야 합니다. 금액 · 층 · 방 수도 확인해 주세요.") + "\n‘이어서 등록하기’로 다시 시도할 수 있습니다." }
+            if !error.isCancellation { self.error = error.validationAwareMessage(hint: "입력한 값 중 서버가 받지 못하는 것이 있습니다. 주소는 200자까지이고, 월세 매물은 월세가 1만원 이상이어야 합니다. 금액, 층, 방 수도 확인해 주세요.") + "\n‘이어서 등록하기’로 다시 시도할 수 있습니다." }
         }
     }
 }

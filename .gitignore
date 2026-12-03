@@ -4,3 +4,8 @@ DerivedData/
 .DS_Store
 Dulleobang/Info.plist
 __pycache__/
+
+# Impeccable 디자인 스킬: 엔진 바이너리와 개인 설정은 각자 기기에만
+.claude/skills/impeccable/scripts/bin/
+.impeccable/config.local.json
+**/.impeccable/hook.cache.json

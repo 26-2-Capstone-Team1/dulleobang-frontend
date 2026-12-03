@@ -489,7 +489,7 @@ final class APIDecodingTests: XCTestCase {
         XCTAssertTrue(problem("INTERNAL_ERROR", 500).displayMessage.hasSuffix("(INTERNAL_ERROR)"))
         XCTAssertTrue(problem("INVALID_CAPTURE_ZIP", 422).displayMessage.hasPrefix("촬영 파일을"))
         // 모르는 코드는 상태 번호로 고른 문구 + 코드
-        XCTAssertEqual(problem("SOME_NEW_CODE", 429).displayMessage, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (SOME_NEW_CODE · 429)")
+        XCTAssertEqual(problem("SOME_NEW_CODE", 429).displayMessage, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (SOME_NEW_CODE, 429)")
         // 코드도 문구도 없는 응답
         XCTAssertEqual(APIError(status: 503, body: "<html>").displayMessage, "서버에 문제가 생겼습니다. 잠시 후 다시 시도해 주세요. (503)")
         XCTAssertEqual(APIError(status: 404, body: "").displayMessage, "요청한 정보를 찾을 수 없습니다. (404)")
@@ -554,7 +554,7 @@ final class FormattingTests: XCTestCase {
         l.floor = nil
         l.area = 26.44
         l.availableFrom = "IMMEDIATE"
-        XCTAssertEqual(Fmt.cardDetail(l), "26.44m² · 즉시")
+        XCTAssertEqual(Fmt.cardDetail(l), "26.44m², 즉시")
     }
 
     func testShortLocation() {
@@ -1141,19 +1141,19 @@ final class AppScreenTests: XCTestCase {
         XCTAssertEqual(Fmt.pyeong(23.06), "7평")
         XCTAssertEqual(Fmt.pyeong(21.54), "6.5평")
         XCTAssertEqual(Fmt.pyeong(34.82), "10.5평")
-        XCTAssertEqual(Fmt.areaShort(23.06), "23.1㎡ · 7평")
+        XCTAssertEqual(Fmt.areaShort(23.06), "23.1㎡ (7평)")
     }
 
     func testCardLines() {
         let l = listing()
-        XCTAssertEqual(Fmt.cardFacts(l), "원룸 · 7평 · 4층")
-        XCTAssertEqual(Fmt.cardSub(l), "관리비 7만 · 흑석동")
+        XCTAssertEqual(Fmt.cardFacts(l), "원룸, 7평, 4층")
+        XCTAssertEqual(Fmt.cardSub(l), "관리비 7만, 흑석동")
         XCTAssertEqual(Fmt.feeShort(l), "7만 원")
         let bare = listing(location: "", fee: nil, area: nil, floor: nil)
         XCTAssertEqual(Fmt.cardFacts(bare), "원룸")
         XCTAssertEqual(Fmt.cardSub(bare), "관리비 협의")
         XCTAssertEqual(Fmt.feeShort(bare), "협의")
-        XCTAssertEqual(Fmt.cardSub(listing(fee: 0)), "관리비 없음 · 흑석동")
+        XCTAssertEqual(Fmt.cardSub(listing(fee: 0)), "관리비 없음, 흑석동")
     }
 
     func testDong() {

@@ -42,8 +42,8 @@ struct DeveloperSettingsView: View {
                 Text("데모 모드")
             } footer: {
                 Text(useMockData
-                     ? "서버 없이 앱 안의 예시 매물 · 채팅 · 내 가구 · 3D 공간으로 동작합니다. 등록 · 채팅 · 배치한 내용은 이 기기에만 저장되고, 3D 생성 · 중개사 인증은 몇 초 뒤 자동으로 완료됩니다."
-                     : "아래 백엔드 서버에 연결합니다. 데모 모드에서 만든 계정 · 데이터는 서버에 없으니 다시 로그인해 주세요.")
+                     ? "서버 없이 앱 안의 예시 매물, 채팅, 내 가구, 3D 공간으로 동작합니다. 등록하거나 채팅하고 배치한 내용은 이 기기에만 저장되고, 3D 생성과 중개사 인증은 몇 초 뒤 자동으로 끝납니다."
+                     : "아래 백엔드 서버에 연결합니다. 데모 모드에서 만든 계정과 데이터는 서버에 없으니 다시 로그인해 주세요.")
             }
 
             Section {
@@ -67,7 +67,7 @@ struct DeveloperSettingsView: View {
                 Section("로그인") {
                     LabeledContent("사용자 ID (X-User-Id)", value: session.userId ?? "-")
                     LabeledContent("이름", value: session.displayName)
-                    Toggle("중개사 모드 (기기에만 저장 · 개발용)", isOn: Binding(
+                    Toggle("중개사 모드 (기기에만 저장, 개발용)", isOn: Binding(
                         get: { session.usesLocalAgent && session.isBroker },
                         set: { on in
                             session.setLocalAgent(on ? AgentProfile(status: "APPROVED", name: session.displayName,
@@ -78,12 +78,12 @@ struct DeveloperSettingsView: View {
             }
 
             Section {
-                Toggle("RoomPlan 으로 벽·문·창 함께 스캔", isOn: $useRoomPlan)
+                Toggle("RoomPlan 으로 벽, 문, 창 함께 스캔", isOn: $useRoomPlan)
                     .disabled(!RoomPlanController.isSupported)
                 Toggle("촬영 중 초점 고정 (끄면 계속 자동 초점)", isOn: $lockFocus)
                 Toggle("어두우면 손전등 자동으로 켜기", isOn: $autoTorch)
-                Button { offline = .room } label: { Label("오프라인 방 촬영 → capture.zip", systemImage: "camera.viewfinder") }
-                Button { offline = .furniture } label: { Label("오프라인 가구 촬영 → capture.zip", systemImage: "sofa") }
+                Button { offline = .room } label: { Label("오프라인 방 촬영 (capture.zip)", systemImage: "camera.viewfinder") }
+                Button { offline = .furniture } label: { Label("오프라인 가구 촬영 (capture.zip)", systemImage: "sofa") }
             } header: {
                 Text("촬영")
             } footer: {
@@ -94,8 +94,8 @@ struct DeveloperSettingsView: View {
 
             Section {
                 Picker("1인칭 조작", selection: $walkScheme) {
-                    Text("기본: 드래그로 둘러보기 · 두 손가락으로 걷기").tag("A")
-                    Text("조이스틱: 왼쪽 엄지로 걷기 · 오른쪽으로 둘러보기").tag("B")
+                    Text("기본 (드래그로 둘러보기, 두 손가락으로 걷기)").tag("A")
+                    Text("조이스틱 (왼쪽 엄지로 걷기, 오른쪽으로 둘러보기)").tag("B")
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
@@ -107,7 +107,7 @@ struct DeveloperSettingsView: View {
 
             Section {
                 Button { pickingModel = true } label: {
-                    Label("3D 파일 열어 보기 (.glb · .ply · .obj)", systemImage: "cube.transparent")
+                    Label("3D 파일 열어 보기 (.glb, .ply, .obj)", systemImage: "cube.transparent")
                 }
             } header: {
                 Text("3D 뷰어 시험")
@@ -158,7 +158,7 @@ struct DeveloperSettingsView: View {
             Button("초기화", role: .destructive) { Task { await resetDemo() } }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("데모 모드에서 등록한 매물 · 채팅 · 가구 배치 · 중개사 인증이 모두 지워집니다.")
+            Text("데모 모드에서 등록한 매물, 채팅, 가구 배치, 중개사 인증을 모두 지웁니다.")
         }
         .fullScreenCover(item: $offline) { kind in
             CaptureFlowView(target: .localOnly(kind))
@@ -186,7 +186,7 @@ struct DeveloperSettingsView: View {
             if scoped { url.stopAccessingSecurityScopedResource() }
             switch result {
             case .success(let viewerURL): preview = MeshPreviewItem(name: url.lastPathComponent, viewerURL: viewerURL)
-            case .failure(let e): importError = "파일을 읽지 못했습니다: \(e.localizedDescription)"
+            case .failure(let e): importError = "파일을 읽지 못했습니다. \(e.localizedDescription)"
             }
         }
     }

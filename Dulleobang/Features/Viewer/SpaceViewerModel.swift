@@ -359,7 +359,7 @@ final class SpaceViewerModel: ObservableObject {
         let f = r.footprint                                     // 벽으로 잰 크기가 있으면 그것 (서버 값은 축에 맞춘 범위일 수 있다)
         let w = f?.width ?? d?.width ?? r.width, dp = f?.depth ?? d?.depth ?? r.depth, h = d?.height ?? (r.ceilingY - r.floorY)
         let area = f?.area ?? d?.area ?? w * dp
-        return String(format: "%.2f × %.2f m · 층고 %.2f m · ", w, dp, h) + Fmt.area(area)
+        return String(format: "%.2f × %.2f m, 층고 %.2f m, ", w, dp, h) + Fmt.area(area)
     }
 
     // MARK: - 이벤트
@@ -380,10 +380,10 @@ final class SpaceViewerModel: ObservableObject {
         case .meshFailed(let m):
             if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
                 failedMeshes.insert(cur)
-                toast = nextMesh != nil ? "방 메시를 열지 못해 다른 파일로 다시 엽니다" : "방 메시를 열지 못해 점구름으로 엽니다"
+                toast = nextMesh != nil ? "3D 방을 열지 못해 가벼운 파일로 다시 엽니다" : "3D 방을 열지 못해 점으로 된 3D 로 엽니다"
                 Task { await load(keepPlaced: !placed.isEmpty) }
             } else {
-                error = "방 메시를 열지 못했습니다" + (m.isEmpty ? "" : ": \(m)")
+                error = "3D 방을 열지 못했습니다" + (m.isEmpty ? "" : " (\(m))")
                 loading = nil
             }
         case .crashed:
@@ -392,8 +392,8 @@ final class SpaceViewerModel: ObservableObject {
             crashCount += 1
             if let cur = openedMesh, nextMesh != nil || hasPointsFallback {
                 failedMeshes.insert(cur)
-                toast = nextMesh != nil ? "방 메시가 이 기기에서 너무 커서 다른 파일로 다시 엽니다"
-                                        : "방 메시가 이 기기에서 너무 커서 점구름으로 다시 엽니다"
+                toast = nextMesh != nil ? "3D 방이 이 기기에서 열기에 너무 커서 가벼운 파일로 다시 엽니다"
+                                        : "3D 방이 이 기기에서 열기에 너무 커서 점으로 된 3D 로 다시 엽니다"
             } else if crashCount >= 2 {
                 error = "3D 뷰어가 계속 멈춥니다. 이 기기에서 열기에는 3D 파일이 너무 큰 것 같아요."
                 loading = nil
@@ -497,7 +497,7 @@ final class SpaceViewerModel: ObservableObject {
                                                          elevation: lift, label: f.label, kind: f.category))
             recheckAll()
         } catch {
-            self.error = "가구 모델을 내려받지 못했습니다: \(error.userMessage)"
+            self.error = "가구 모델을 내려받지 못했습니다. \(error.userMessage)"
         }
     }
 

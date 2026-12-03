@@ -24,7 +24,7 @@ struct CompareView: View {
         List {
             Section {
                 if furniture.isEmpty && !loading {
-                    Text("3D 가 준비된 내 가구가 없습니다. 마이페이지 › 내 가구에서 먼저 촬영해 주세요.")
+                    Text("3D 가 준비된 내 가구가 없습니다. 마이페이지의 내 가구에서 가구를 먼저 추가해 주세요.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 ForEach(furniture) { f in
@@ -69,7 +69,7 @@ struct CompareView: View {
                         .disabled(r.errorMessage != nil)
                     }
                 } header: {
-                    Text("결과 (들어가는 매물 · 여유 공간 순)")
+                    Text("결과 (들어가는 매물부터, 여유 공간이 넓은 순)")
                 } footer: {
                     Text("누르면 자동 배치된 그대로 3D 공간에서 확인하고 옮겨 볼 수 있어요.")
                 }
@@ -87,11 +87,11 @@ struct CompareView: View {
 
     private func toggleRow(title: String, subtitle: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: DB.Space.m) {
                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .foregroundStyle(on ? DB.accent : DB.faint)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(DB.ink)
                     if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(DB.sub) }
                 }
@@ -146,14 +146,14 @@ struct CompareView: View {
 private struct ResultRow: View {
     let result: CompareResult
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DB.Space.m) {
             RemoteImage(uri: result.listing.coverUri, placeholderIcon: "house")
                 .frame(width: 60, height: 60)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+            VStack(alignment: .leading, spacing: DB.Space.xs) {
+                HStack(spacing: DB.Space.xs) {
                     Image(systemName: result.fits ? "checkmark.seal.fill" : "xmark.seal.fill")
-                        .foregroundStyle(result.fits ? Color.green : DB.danger)
+                        .foregroundStyle(result.fits ? DB.success : DB.danger)
                     Text(result.fits ? "모두 들어감" : "안 들어감").font(.subheadline.weight(.bold))
                     Spacer(minLength: 0)
                     Text(Fmt.price(result.listing)).font(.caption.weight(.semibold))

@@ -48,6 +48,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: kr.ac.cau.dulleobang.app
+        TARGETED_DEVICE_FAMILY: "1"        # 아이폰 전용 (iPad 는 지원하지 않음)
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: NO

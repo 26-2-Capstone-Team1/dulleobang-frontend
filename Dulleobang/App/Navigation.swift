@@ -162,20 +162,20 @@ struct ChatBannerView: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 10) {
+            HStack(spacing: DB.Space.s) {
                 Image(systemName: "message.fill").foregroundStyle(DB.accent)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
                     Text(banner.title).font(.subheadline.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1)
                     Text(banner.text).font(.caption).foregroundStyle(DB.sub).lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-            .shadow(color: Color.black.opacity(0.15), radius: 10, y: 4)
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.horizontal, DB.Space.l)
+            .padding(.vertical, DB.Space.m)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+            .dbShadow(.card)
+            .padding(.horizontal, DB.Space.l)
+            .padding(.top, DB.Space.s)
         }
         .buttonStyle(.plain)
         .transition(.move(edge: .top).combined(with: .opacity))
