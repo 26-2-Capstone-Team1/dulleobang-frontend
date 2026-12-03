@@ -169,7 +169,8 @@ final class SpaceViewerModel: ObservableObject {
     /// 이번 되살리기에서 이미 다룬 저장 배치 (이어서 되살릴 때 건너뛴다: 그 사이 사용자가 뺀 가구가 되살아나지 않게)
     private var restoreHandled: Set<String> = []
     /// 저장된 배치를 아직 다 되살리지 못했다 (되살리는 중에 장면을 다시 열면 다음 장면이 이어서 되살린다)
-    private var restorePending = false
+    /// (저장 버튼은 이 동안 막는다: 일부만 되살린 목록으로 서버의 배치를 덮어쓰지 않게)
+    @Published private(set) var restorePending = false
     /// 방 구조가 없는 매물: 뷰어가 방 메시에서 바닥 · 천장을 잡았는가 (그 전의 천장은 어림값이라 띄운 높이를 깎지 않는다)
     private var boundsAdopted = false
 
@@ -325,6 +326,8 @@ final class SpaceViewerModel: ObservableObject {
             if let carried { placed = carried }     // 씬을 못 바꿨으니 화면에 남은 가구를 계속 다룰 수 있게
             self.error = error.userMessage
             loading = nil
+            // 저장된 배치를 되살리던 중이었으면 화면에 남은 앞 장면에서 이어서 (이미 놓인 것은 건너뛴다)
+            if hasScene && restorePending { await restorePlacements(isStale: isStale) }
         }
     }
 
@@ -560,6 +563,10 @@ final class SpaceViewerModel: ObservableObject {
     }
 
     func save(overwrite: Bool = false) async {
+        guard !restorePending else {
+            toast = "저장된 배치를 불러오는 중입니다. 다 불러온 뒤에 저장해 주세요"
+            return
+        }
         let y = baseFloorY
         let list = placed.map {                     // position.y = 가구 밑면 높이 (기준 바닥 + 띄운 높이)
             Placement(furnitureId: $0.id, position: Vec3(x: $0.x, y: y + $0.elevation, z: $0.z), rotation: Rotation(yaw: $0.yaw),
