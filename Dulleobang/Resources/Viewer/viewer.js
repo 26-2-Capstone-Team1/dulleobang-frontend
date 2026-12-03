@@ -1653,18 +1653,21 @@ function floorHit(e, y = room.floorY) {
   const p = new THREE.Vector3();
   return ray.ray.intersectPlane(floorPlane, p) ? p : null;
 }
-// 끌 때 쓸 수평면: 가구 밑면 · 윗면 · 바닥 가운데 카메라 높이에서 가장 먼 것 중 손가락이 닿는 것.
-// 카메라 높이에 가까운 면은 화면에서 납작해 손가락이 조금만 움직여도 가구가 멀리 튄다 (1인칭으로 선반 높이를 볼 때).
-// 위에서 보면 띄운 가구는 대개 밑면(손가락 밑에 그대로 따라온다), 올려다보면 밑면, 눈높이의 가구는 바닥이나 윗면
+// 끌 때 쓸 수평면: 가구 밑면 → 윗면 → 바닥 순서로, 카메라 높이에서 30 cm 넘게 떨어져 있고 손가락이 닿는 첫 면
+// (밑면이면 가구가 손가락 밑에 그대로 따라온다). 카메라 높이에 가까운 면은 화면에서 납작해 손가락이 조금만 움직여도
+// 가구가 멀리 튄다 (1인칭으로 선반 높이를 볼 때). 모두 가까우면 닿는 면 가운데 카메라 높이에서 가장 먼 것.
+// 지평선 근처를 끌어도 clampToRoom 이 방 안에 붙잡는다
 function dragPlane(e, f) {
   const y = f.root.position.y, cy = camera.position.y;
-  const cand = [y, y + f.dims.height, room.floorY].sort((a, b) => Math.abs(cy - b) - Math.abs(cy - a));
+  const cand = [y, y + f.dims.height, room.floorY];
+  let best = null;
   for (const py of cand) {
-    if (Math.abs(cy - py) < 0.05) break;      // 남은 면은 모두 눈높이: 끌지 않는다
     const p = floorHit(e, py);
-    if (p && p.distanceTo(camera.position) < 30) return { planeY: py, p };
+    if (!p) continue;
+    if (Math.abs(cy - py) >= 0.3) return { planeY: py, p };
+    if (Math.abs(cy - py) >= 0.05 && (!best || Math.abs(cy - py) > Math.abs(cy - best.planeY))) best = { planeY: py, p };
   }
-  return null;
+  return best;
 }
 // 방 범위 안으로 (지평선 근처를 끌어도 가구가 방 밖 멀리 날아가지 않게)
 function clampToRoom(p) {

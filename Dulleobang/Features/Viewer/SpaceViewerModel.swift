@@ -162,6 +162,12 @@ final class SpaceViewerModel: ObservableObject {
     private var baseFloorY: Double = 0
     /// 뷰어에 loadScene 을 보낸 장면 번호: 가구는 그 장면이 보내진 뒤에만 뷰어에 넣는다 (먼저 넣으면 장면 정리가 지운다)
     private var sceneSentGeneration = -1
+    /// 장면을 보내기 전에 실패한 장면 번호 (그 장면을 기다리던 가구는 버린다)
+    private var failedGeneration = -1
+    /// 뷰어에 장면이 하나라도 떠 있는가 (다시 열기가 실패해도 앞 장면은 화면에 남아 쓸 수 있다)
+    private var hasScene = false
+    /// 이번 되살리기에서 이미 다룬 저장 배치 (이어서 되살릴 때 건너뛴다: 그 사이 사용자가 뺀 가구가 되살아나지 않게)
+    private var restoreHandled: Set<String> = []
     /// 저장된 배치를 아직 다 되살리지 못했다 (되살리는 중에 장면을 다시 열면 다음 장면이 이어서 되살린다)
     private var restorePending = false
     /// 방 구조가 없는 매물: 뷰어가 방 메시에서 바닥 · 천장을 잡았는가 (그 전의 천장은 어림값이라 띄운 높이를 깎지 않는다)
@@ -199,8 +205,10 @@ final class SpaceViewerModel: ObservableObject {
         let carried: [PlacedItem]? = keepPlaced
             ? placed + (pendingCarry ?? []).filter { c in !placed.contains { $0.id == c.id } } : nil
         pendingCarry = carried
-        if !keepPlaced { restorePending = true }
-        boundsAdopted = false
+        if !keepPlaced {
+            restorePending = true
+            restoreHandled = []
+        }
         placed = []
         selectedId = nil
         do {
@@ -239,6 +247,7 @@ final class SpaceViewerModel: ObservableObject {
             nextMesh = next
             self.room = room
             baseFloorY = room.floorY
+            boundsAdopted = false
             removedIds = removed
             objects = space.objects
             // 미리 빼 본 가구는 장면을 다시 열어도(메시 대체판 · 점구름으로 바꿔 열 때 등) 계속 빼 둔다
@@ -297,6 +306,7 @@ final class SpaceViewerModel: ObservableObject {
             viewer.call("setMode", mode.rawValue)
             viewer.call("setOverlay", overlay)
             sceneSentGeneration = generation
+            hasScene = true
             if let carried {
                 for p in carried {
                     if isStale() { return }
@@ -309,6 +319,8 @@ final class SpaceViewerModel: ObservableObject {
             if restorePending { await restorePlacements(isStale: isStale) }
         } catch {
             if isStale() { return }
+            // 앞 장면이 화면에 남아 있으면 기다리던 가구는 그 장면에 넣는다. 장면이 없으면 버린다
+            if hasScene { sceneSentGeneration = generation } else { failedGeneration = generation }
             pendingCarry = nil
             if let carried { placed = carried }     // 씬을 못 바꿨으니 화면에 남은 가구를 계속 다룰 수 있게
             self.error = error.userMessage
@@ -330,12 +342,13 @@ final class SpaceViewerModel: ObservableObject {
         } else {
             list = (try? await ListingAPI.placements(listingId)) ?? []
         }
-        for p in list {
+        for p in list where !restoreHandled.contains(p.furnitureId) {
             if isStale() { return }
-            guard let f = try? await FurnitureAPI.get(p.furnitureId) else { continue }
+            guard let f = try? await FurnitureAPI.get(p.furnitureId) else { restoreHandled.insert(p.furnitureId); continue }
             if isStale() { return }
             // position.y 는 가구 밑면 높이 = 기준 바닥(baseFloorY) + 띄운 높이. 예전 저장(바닥 높이)은 0 이하 → 바닥
             await add(f, x: p.position.x, z: p.position.z, yaw: p.rotation.yaw, elevation: max(0, p.position.y - baseFloorY))
+            if placed.contains(where: { $0.id == p.furnitureId }) { restoreHandled.insert(p.furnitureId) }
         }
         if isStale() { return }
         restorePending = false
@@ -396,7 +409,7 @@ final class SpaceViewerModel: ObservableObject {
         case .furnitureLoaded: pushStates()
         case .bounds(let lo, let hi):
             // 서버가 방 구조를 안 준 방: 뷰어가 방 메시 크기에서 잡은 범위로 바닥 · 천장 · 가구를 놓을 수 있는 범위를 정한다
-            guard var r = room, !r.hasGeometry else { return }
+            guard var r = room, !r.hasGeometry, sceneSentGeneration == loadGeneration else { return }
             r.bboxMin = lo
             r.bboxMax = hi
             r.floorY = lo.y
@@ -450,7 +463,8 @@ final class SpaceViewerModel: ObservableObject {
         guard !placed.contains(where: { $0.id == f.id }) else { toast = "이미 배치한 가구입니다"; return }
         if mode == .walk { mode = .overview }       // 가구는 위에서 보며 옮기는 게 편하다
         // (장면을 다시 여는 중이면 아직 다시 놓지 않은 가구도 피해서)
-        let others = (placed + (placed.isEmpty ? pendingCarry ?? [] : [])).map { (id: $0.id, rect: $0.rect) }
+        let pend = (pendingCarry ?? []).filter { c in !placed.contains { $0.id == c.id } }
+        let others = (placed + pend).map { (id: $0.id, rect: $0.rect) }
         if let fit = CollisionChecker.autoFit(dims, room: room, others: others) {
             await add(f, x: fit.x, z: fit.z, yaw: fit.yaw)
         } else {
@@ -469,7 +483,10 @@ final class SpaceViewerModel: ObservableObject {
                 url = try await AssetCache.viewerURL(for: uri, defaultExt: "glb")
             }
             // 지금 장면이 뷰어에 보내진 뒤에 넣는다 (장면을 여는 중에 고른 가구 · 앞 장면에서 되살리던 가구도 지금 장면으로)
-            while sceneSentGeneration != loadGeneration && error == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            while sceneSentGeneration != loadGeneration && failedGeneration != loadGeneration {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
             guard sceneSentGeneration == loadGeneration else { return }
             // 같은 가구가 두 번 들어가지 않게: 내려받는 동안 같은 가구를 또 고르거나, 저장된 배치를 되살리는 중에 고른 경우
             guard !placed.contains(where: { $0.id == f.id }) else { return }
