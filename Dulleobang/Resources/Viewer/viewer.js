@@ -62,6 +62,7 @@ let sceneRemoved = new Set();   // 장면 파일에서 이미 빠져 있는 가�
 let sceneClear = Promise.resolve();
 let loadGen = 0;                // loadScene 이 겹쳐 불렸을 때 늦게 끝난 쪽을 버리기 위한 번호
 let sceneObjects = new Map();   // objectId → 지금 장면의 가구 정보 (가구 사진을 찍을 때 자리 · 크기)
+let mirrors = [];               // 지금 장면의 거울 (Reflector)
 let removedNow = new Set();     // 지금 화면에서 뺀 가구 (입주 예상 · 가구 빼기 미리보기)
 const furn = new Map();      // furnitureId → { root, pad, lines, label, dims }
 const furnLoading = new Map(); // furnitureId → 지금 불러오는 것의 표 (같은 가구를 연달아 넣거나, 불러오는 중에 빼면 앞의 것은 버린다)
@@ -177,6 +178,8 @@ async function loadScene(p) {
     fp.passedTwoM = false;
     updatePointSize();
     buildGlass(glassList);
+    await buildMirrors(p.mirrors || []);
+    if (stale()) return;
     buildOverlay(objects, removed, glassList);
     setOverlay(overlayOn);
     setMode(mode, true);
@@ -193,6 +196,7 @@ function clearAll(keepScan = false) {
   // (불러오는 중인 가구는 여기서 버리지 않는다: 앱이 새 장면을 열자마자 넣은 가구일 수 있다. 앞 장면에서 시작한 것은
   //  addFurniture 가 장면 번호(loadGen)로 걸러 낸다)
   clearGroup(overlay);
+  disposeMirrors();
   clearGroup(world);
   objectViz.clear();
   objectMeshes.clear();
@@ -572,6 +576,9 @@ function applyMeshMask(mesh, hide) {
 function scanHiddenIds(removed) {
   const s = new Set(removed);
   const points = !!scan?.root?.isPoints;
+  // 새 방 메시(AI 팀 12.03): 가구 GLB 가 따로 오는 방은 움직이는 가구가 메시에 없고 가구 뒤 벽과 바닥도 채워져 있다.
+  // 그래서 방 메시는 아무것도 가리지 않는다 (가리면 채운 벽과 바닥에 구멍이 난다). 빈자리 덮개도 그리지 않는다
+  if (!points && [...sceneObjects.values()].some((o) => o.modelUri || o.modelUrl)) return new Set();
   for (const id of objectModels.keys()) { if (points) s.add(id); else s.delete(id); }
   for (const id of sceneRemoved) s.delete(id);
   return s;
@@ -717,6 +724,44 @@ function buildGlass(glassList) {
   }
 }
 
+// ---------------------------------------------------------------- 거울 (AI 팀 12.03, mirror.json)
+// mirror.json 의 사각형(center, normal, u, v, width, height)에 평면 반사를 그린다.
+// 반사 카메라로 장면을 한 번 더 그려 텍스처로 붙이는 three.js Reflector 를 쓴다 (웹 web/shell.html 과 같은 방식).
+// 폰 부담을 줄이려고 텍스처는 1 m 에 300 px 쯤(화면 밀도 반영)으로 잡고 1024 px 을 넘지 않는다. 화면 밖이거나 뒤에서 보면 Reflector 가 그리지 않는다
+const vec3 = (a) => (Array.isArray(a) ? new THREE.Vector3(+a[0] || 0, +a[1] || 0, +a[2] || 0)
+                                      : new THREE.Vector3(+a?.x || 0, +a?.y || 0, +a?.z || 0));
+async function buildMirrors(list) {
+  disposeMirrors();
+  if (!list.length) return;
+  let Reflector;
+  try { ({ Reflector } = await import('three/addons/objects/Reflector.js')); }
+  catch (e) { console.warn('거울 모듈을 불러오지 못했습니다', e?.message || e); return; }
+  const pr = renderer.getPixelRatio(), px = (len) => Math.min(1024, Math.max(128, Math.round(len * 300 * pr)));
+  for (const m of list) {
+    const w = Number(m.width), h = Number(m.height);
+    if (!(w > 0.05 && h > 0.05)) continue;
+    const c = vec3(m.center), n = vec3(m.normal);
+    if (n.lengthSq() < 1e-8) continue;
+    n.normalize();
+    if (room?.bboxMin && roomCenter().setY(c.y).sub(c).dot(n) < 0) n.negate();   // 법선이 방 안쪽을 보게 (뒤에서 보면 반사가 안 그려진다)
+    const u = vec3(m.u);
+    u.addScaledVector(n, -u.dot(n));                        // 거울 면 위로
+    if (u.lengthSq() < 1e-8) u.copy(Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0).cross(n) : new THREE.Vector3(1, 0, 0).cross(n));
+    u.normalize();
+    const v = new THREE.Vector3().crossVectors(n, u);       // 오른손 좌표: u × v = n
+    const mirror = new Reflector(new THREE.PlaneGeometry(w, h), { textureWidth: px(w), textureHeight: px(h), color: 0xd9dcde, clipBias: 0.003 });
+    mirror.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u, v, n));
+    mirror.position.copy(c).addScaledVector(n, 0.004);      // 벽과 겹쳐 깜빡이지 않게 4 mm 앞으로
+    mirror.userData.mirror = true;
+    world.add(mirror);
+    mirrors.push(mirror);
+  }
+}
+function disposeMirrors() {
+  for (const m of mirrors) { m.parent?.remove(m); m.dispose?.(); m.geometry?.dispose(); }
+  mirrors = [];
+}
+
 function buildOverlay(objects, removed, glassList = []) {
   const r = room, h = r.ceilingY - r.floorY;
   for (const w of r.walls || []) {
@@ -762,14 +807,15 @@ const KO = {
   toilet: '변기', bathtub: '욕조', television: 'TV', fireplace: '벽난로', stairs: '계단', other: '가구',
 };
 const koName = (c) => KO[c] ?? c ?? '가구';
+const objName = (o) => (o.labelKo && String(o.labelKo).trim()) || koName(o.category);
 
 // 같은 이름이 둘 이상이면 받은 순서대로 번호를 붙인다 ("수납장 1", "수납장 2").
 // 앱(Fmt.objectNames)도 같은 목록 · 같은 순서로 같은 번호를 붙여서, 가구 구분 · 가구 빼기 목록과 3D 라벨이 맞는다
 function objectNames(objects) {
   const count = new Map(), seen = new Map(), out = new Map();
-  for (const o of objects) { const n = koName(o.category); count.set(n, (count.get(n) || 0) + 1); }
+  for (const o of objects) { const n = objName(o); count.set(n, (count.get(n) || 0) + 1); }
   for (const o of objects) {
-    const n = koName(o.category);
+    const n = objName(o);
     if (count.get(n) < 2) { out.set(o.objectId, n); continue; }
     const k = (seen.get(n) || 0) + 1;
     seen.set(n, k);
@@ -1380,8 +1426,6 @@ function walkTargetFrom(e) {
   if (!room) return null;
   setRay(e);
   const o = ray.ray.origin, d = ray.ray.direction;
-  const hl = Math.hypot(d.x, d.z);
-  const hx = hl > 1e-6 ? d.x / hl : 0, hz = hl > 1e-6 ? d.z / hl : 0;
   const boxes = obstacleBoxes(), foot = fp.foot ?? room.floorY;
   for (let t = 0.15; t < 25; t += 0.02) {
     const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
@@ -1389,8 +1433,8 @@ function walkTargetFrom(e) {
     if (y >= room.ceilingY - 0.02) return null;                 // 천장
     const f = floorAt(x, z);
     if (y <= f + 0.01) return Math.abs(f - foot) <= 0.3 ? { x, z, kind: 'floor' } : null;   // 위를 향한 면이고 바닥 ±30 cm 면 바닥
-    const wallHit = isWallAt(x, z) && y > f + 0.05;
-    if (wallHit || inBoxes(boxes, x, y, z)) return { x: x - hx * 0.5, z: z - hz * 0.5, kind: wallHit ? 'wall' : 'furniture' };
+    // 벽이나 가구를 먼저 맞히면 걷지 않는다. 탭 이동은 바닥을 눌렀을 때만 (AI 팀 12.03, 웹과 같게)
+    if ((isWallAt(x, z) && y > f + 0.05) || inBoxes(boxes, x, y, z)) return null;
   }
   return null;
 }
@@ -2180,7 +2224,7 @@ window.DV = {
         }
       }
     });
-    return { scan: 'mesh', tris, owned, hidden, maskMs: root.userData.maskMs, frames, gpu,
+    return { scan: 'mesh', tris, owned, hidden, maskMs: root.userData.maskMs, frames, gpu, mirrors: mirrors.length,
              textures: textures.map(({ uuid, ...rest }) => rest) };
   },
   addFurniture, setFurnitureState, setFurnitureTransform, removeFurniture, select, objectShots,

@@ -592,7 +592,7 @@ struct MeshPreviewView: View {
         let empty = Room(geometry: nil, dimensions: nil, objects: [])          // 방 구조 없음 → 뷰어가 메시 크기에서 범위를 잡는다
         viewer.call("loadScene", ScenePayload(meshUrl: isMesh ? item.viewerURL : nil, objectModels: [:],
                                               splatUrl: isMesh ? nil : item.viewerURL, pointsUrl: nil,
-                                              room: RoomPayload(empty), objects: [], removed: [], sceneRemoved: [], glass: []))
+                                              room: RoomPayload(empty), objects: [], removed: [], sceneRemoved: [], glass: [], mirrors: []))
         viewer.call("setMode", mode.rawValue)
         viewer.call("setOverlay", false)
     }

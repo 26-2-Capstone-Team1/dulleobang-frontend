@@ -1266,3 +1266,40 @@ final class ServerConfigTests: XCTestCase {
         XCTAssertEqual(AssetURL.resolve("/files/a.ply")?.absoluteString, "https://34.47.87.3/files/a.ply")
     }
 }
+
+/// AI 파트 12.03 요청: objects.json 의 labelKo, category 없는 물체, removable:false, 거울(mirror.json)
+final class AIPart1203Tests: XCTestCase {
+    func testObjectsWithKoreanNamesUnknownCategoryAndMirror() throws {
+        let json = """
+        {"objects": [
+          {"objectId": "o1", "category": "storage", "labelKo": "상부장", "removable": false,
+           "position": {"x": 0, "y": 1.8, "z": 0}, "rotation": {"yaw": 0}, "dimensions": {"width": 1, "height": 0.6, "depth": 0.35}},
+          {"objectId": "rack_1", "label_ko": "천장 빨래건조대", "modelUri": "furniture/rack_1.glb",
+           "position": {"x": 1, "y": 2.2, "z": 0}, "dimensions": {"width": 1.2, "height": 0.1, "depth": 0.4}},
+          {"objectId": "broken"}
+        ],
+        "mirror": {"center": [0, 1.2, -1], "normal": {"x": 0, "y": 0, "z": 1}, "u": [1, 0, 0], "v": [0, 1, 0], "width": 0.5, "height": 0.8}}
+        """
+        let s = try JSONDecoder().decode(SpaceResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(s.objects.map(\.objectId), ["o1", "rack_1"], "못 읽는 항목만 빠지고 방은 연다")
+        XCTAssertEqual(s.objects[1].category, "other", "category 가 없으면 other")
+        XCTAssertEqual(s.objects[1].modelUri, "furniture/rack_1.glb")
+        XCTAssertEqual(s.objects[1].rotation.yaw, 0)
+        XCTAssertTrue(s.objects[0].isFixture, "removable:false 는 고정 설비")
+        XCTAssertFalse(s.objects[0].canRemove, "고정 설비는 뺄 수 없다")
+        let names = Fmt.objectNames(s.objects)
+        XCTAssertEqual(names["o1"], "상부장")
+        XCTAssertEqual(names["rack_1"], "천장 빨래건조대")
+        XCTAssertEqual(s.mirrors.count, 1)
+        XCTAssertEqual(s.mirrors.first?.normal, [0, 0, 1])
+        XCTAssertEqual(s.mirrors.first?.width, 0.5)
+    }
+
+    func testMirrorJsonShapes() {
+        let one = #"{"center": [0, 1, 0], "normal": [1, 0, 0], "width": 1, "height": 2}"#
+        XCTAssertEqual(MirrorPlane.list(from: Data("[\(one), {\"center\": [0, 1, 0]}]".utf8)).count, 1, "모자란 항목은 뺀다")
+        XCTAssertEqual(MirrorPlane.list(from: Data("{\"mirrors\": [\(one)]}".utf8)).first?.u, [1, 0, 0], "u 가 없으면 [1, 0, 0]")
+        XCTAssertEqual(MirrorPlane.list(from: Data(one.utf8)).count, 1)
+        XCTAssertTrue(MirrorPlane.list(from: Data("not json".utf8)).isEmpty)
+    }
+}

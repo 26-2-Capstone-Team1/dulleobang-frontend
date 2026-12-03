@@ -125,6 +125,9 @@ enum Fmt {
     }
 
     /// RoomPlan 가구 종류(영문) → 한글. 모르는 값은 그대로
+    /// 가구 하나의 이름: objects.json 의 labelKo 가 있으면 그것, 없으면 종류 이름 (AI 팀 12.03)
+    static func objectName(_ o: SceneObject) -> String { o.labelKo ?? objectLabel(o.category) }
+
     static func objectLabel(_ category: String) -> String {
         switch category {
         case "bed": return "침대"
@@ -153,9 +156,9 @@ enum Fmt {
     /// 3D 뷰어(viewer.js 의 objectNames)도 같은 목록 · 같은 순서로 번호를 붙여서, 가구 구분 · 가구 빼기 목록과 3D 라벨이 맞는다
     static func objectNames(_ objects: [SceneObject]) -> [String: String] {
         var count: [String: Int] = [:], seen: [String: Int] = [:], out: [String: String] = [:]
-        for o in objects { count[objectLabel(o.category), default: 0] += 1 }
+        for o in objects { count[objectName(o), default: 0] += 1 }
         for o in objects {
-            let name = objectLabel(o.category)
+            let name = objectName(o)
             guard count[name, default: 0] > 1 else { out[o.objectId] = name; continue }
             seen[name, default: 0] += 1
             out[o.objectId] = "\(name) \(seen[name, default: 1])"

@@ -59,6 +59,7 @@ struct ScenePayload: Encodable {
     let removed: [String]
     let sceneRemoved: [String]                  // 장면 파일에서 이미 빠져 있는 가구 (서버가 가구를 빼고 만든 입주 예상 PLY) → 뷰어가 다시 가리지 않는다
     let glass: [GlassPane]                      // 서버가 찾은 투명 유리 → 뷰어가 반투명 유리 상자로 그린다
+    let mirrors: [MirrorPlane]                  // 거울 → 뷰어가 평면 반사로 그린다 (AI 팀 12.03)
 }
 
 struct FurniturePayload: Encodable {
@@ -292,6 +293,13 @@ final class SpaceViewerModel: ObservableObject {
                 if isStale() { return }
             }
 
+            // 거울: 응답에 없고 mirror.json 주소만 있으면 받아 온다. 못 받아도 방은 연다
+            var mirrors = space.mirrors
+            if mirrors.isEmpty, let uri = space.mirrorUri, let data = try? await AssetCache.data(for: uri) {
+                mirrors = MirrorPlane.list(from: data)
+            }
+            if isStale() { return }
+
             loading = "3D 뷰어 준비 중"
             progress = nil
             let ready = await viewer.waitUntilReady()
@@ -302,7 +310,7 @@ final class SpaceViewerModel: ObservableObject {
                                                   splatUrl: splatURL, pointsUrl: pointsURL, room: RoomPayload(room),
                                                   objects: space.objects, removed: previewRemovedIds ?? removed,
                                                   sceneRemoved: sceneRemoved,
-                                                  glass: room.glass))
+                                                  glass: room.glass, mirrors: mirrors))
             viewer.call("setMode", mode.rawValue)
             viewer.call("setOverlay", overlay)
             sceneSentGeneration = generation

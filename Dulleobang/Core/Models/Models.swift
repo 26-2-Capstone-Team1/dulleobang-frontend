@@ -306,6 +306,8 @@ struct SceneObject: Codable, Identifiable {
     /// 방 메시와 따로 온 이 가구의 GLB (AI 메시 파이프라인의 가구별 GLB). 미터 · Y-up, 원점 = 상자 중심.
     /// 있으면 뷰어가 이 모델을 position · rotation.yaw 자리에 그리고, ‘가구 빼 보기’는 이 모델만 숨긴다
     var modelUri: String? = nil
+    /// 한국어 이름 (AI 팀 12.03, objects.json labelKo). 있으면 목록과 3D 라벨에 종류 이름 대신 쓴다
+    var labelKo: String? = nil
 
     var isPersonal: Bool { ownershipType == "PERSONAL" }
     var isRentalOption: Bool { ownershipType == "RENTAL_OPTION" }
@@ -335,6 +337,64 @@ struct SceneObject: Codable, Identifiable {
         case "storage", "shelf", "cabinet": return "storage"
         default: return "other"
         }
+    }
+}
+
+extension SceneObject {
+    /// objects.json 형식이 조금 달라도 읽는다 (AI 팀 12.03). RoomPlan 밖에서 잰 물체(천장 빨래건조대 rack_1 등)는
+    /// category 가 없거나 RoomPlan 에 없는 값일 수 있어 "other" 로 두고, modelUri 가 있으면 뷰어가 그 모델을 그린다
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        guard let id = c.id("objectId", "id"), let position = c.value(Vec3.self, "position"),
+              let dimensions = c.value(Dimensions.self, "dimensions") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "가구 정보(objectId, position, dimensions)가 없습니다"))
+        }
+        func text(_ s: String?) -> String? {
+            guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return t
+        }
+        self.init(objectId: id, category: text(c.string("category", "kind")) ?? "other", position: position,
+                  rotation: c.value(Rotation.self, "rotation") ?? Rotation(yaw: 0), dimensions: dimensions,
+                  ownershipType: c.string("ownershipType"), removable: c.value(Bool.self, "removable"),
+                  modelUri: text(c.string("modelUri", "modelUrl")), labelKo: text(c.string("labelKo", "label_ko", "nameKo")))
+    }
+}
+
+/// 거울 사각형 (AI 팀 12.03, mirror.json). 뷰어가 이 자리에 평면 반사를 그린다.
+/// center 가운데, normal 법선, u 가로 방향, v 세로 방향 (미터, ARKit 좌표), width 가로, height 세로
+struct MirrorPlane: Codable, Hashable {
+    var center: [Double]
+    var normal: [Double]
+    var u: [Double]
+    var v: [Double]
+    var width: Double
+    var height: Double
+
+    init(from decoder: Decoder) throws {
+        let c = try LooseContainer(decoder)
+        func vec(_ name: String) -> [Double]? {
+            if let a = c.value([Double].self, name), a.count >= 3 { return Array(a.prefix(3)) }
+            if let p = c.value(Vec3.self, name) { return [p.x, p.y, p.z] }
+            return nil
+        }
+        guard let center = vec("center"), let normal = vec("normal"),
+              let width = c.value(Double.self, "width", "w"), let height = c.value(Double.self, "height", "h") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "거울 정보가 모자랍니다"))
+        }
+        self.center = center; self.normal = normal
+        u = vec("u") ?? [1, 0, 0]; v = vec("v") ?? [0, 1, 0]
+        self.width = width; self.height = height
+    }
+
+    /// mirror.json 은 [거울, …], {"mirrors": [거울, …]}, {거울 하나} 중 어느 것이든 읽는다
+    static func list(from data: Data) -> [MirrorPlane] {
+        let d = JSONDecoder()
+        if let a = try? d.decode([LossyItem<MirrorPlane>].self, from: data) { return a.compactMap(\.value) }
+        struct Wrapped: Decodable { var mirrors: [LossyItem<MirrorPlane>] }
+        if let w = try? d.decode(Wrapped.self, from: data) { return w.mirrors.compactMap(\.value) }
+        if let one = try? d.decode(MirrorPlane.self, from: data) { return [one] }
+        return []
     }
 }
 
@@ -374,10 +434,13 @@ struct SpaceResponse: Codable {
     var meshMobileUri: String? = nil
     /// 폰용 방 메시를 이 기기에서 못 열 때(뷰어가 죽음 · 읽기 실패) 여는 판 (선택, 약 48 MB). 이것도 안 되면 점구름으로
     var meshFallbackUri: String? = nil
+    /// 거울 (선택, AI 팀 12.03). 응답에 바로 오거나(mirrors) mirror.json 주소(mirrorUri)로 온다
+    var mirrors: [MirrorPlane] = []
+    var mirrorUri: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case threeDgsUri = "3dgsUri", pointsUri, roomGeometry, roomDimensions, objects, collisionGeometryUri
-        case spaceVersion, objectsVersion, glass, meshUri, meshMobileUri, meshFallbackUri
+        case spaceVersion, objectsVersion, glass, meshUri, meshMobileUri, meshFallbackUri, mirrors, mirrorUri
     }
 
     /// 이 앱(폰)에서 열어 볼 방 메시 순서: 폰용 KTX2 판 → 대체판(48 MB). 폰용 판이 없으면 meshUri 가 첫째.
@@ -409,9 +472,12 @@ extension SpaceResponse {
         meshUri = loose?.string("meshUri", "meshUrl", "roomMeshUri", "roomUri")
         meshMobileUri = loose?.string("meshMobileUri", "meshMobileUrl", "mobileMeshUri")
         meshFallbackUri = loose?.string("meshFallbackUri", "meshFallbackUrl", "fallbackMeshUri")
+        mirrorUri = loose?.string("mirrorUri", "mirrorUrl", "mirrorsUri", "mirrorJsonUri")
+        if let list = loose?.value([LossyItem<MirrorPlane>].self, "mirrors") { mirrors = list.compactMap(\.value) }
+        else if let one = loose?.value(MirrorPlane.self, "mirror") { mirrors = [one] }
         roomGeometry = try c.decodeIfPresent(RoomGeometry.self, forKey: .roomGeometry)
         roomDimensions = try c.decodeIfPresent(RoomDimensions.self, forKey: .roomDimensions)
-        let all = try c.decodeIfPresent([SceneObject].self, forKey: .objects) ?? []
+        let all = (try c.decodeIfPresent([LossyItem<SceneObject>].self, forKey: .objects) ?? []).compactMap(\.value)   // 하나를 못 읽어도 방은 연다
         objects = all.filter { $0.category != SceneObject.glassCategory }
         collisionGeometryUri = try c.decodeIfPresent(String.self, forKey: .collisionGeometryUri)
         spaceVersion = try? c.decodeIfPresent(Int.self, forKey: .spaceVersion)
