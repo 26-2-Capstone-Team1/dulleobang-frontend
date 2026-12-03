@@ -109,6 +109,90 @@ enum CollisionChecker {
         room.isMoveIn || !obj.canRemove
     }
 
+    /// 가구를 얹을 수 있는 윗면 하나: 높이(방 좌표 y)와 그 윗면을 가진 가구 · 기존 가구의 id
+    struct Support: Equatable {
+        let top: Double
+        let id: String
+    }
+
+    /// 이 가구(바닥 사각형 f, 높이 height)를 얹을 수 있는 윗면들 (낮은 것부터, 1 cm 안쪽은 아래 것 하나로).
+    /// 가구 바닥 넓이의 80 % 이상이 그 윗면 위에 있을 때 (AI 팀 요청 9, 12.03). clearance 면 그 위로 가구 높이만큼 다른 것이
+    /// 없어야 한다 (얹기 · ↑↓: 선반 칸이 낮거나 위에 다른 가구가 있으면 안 됨). 중력(떨어질 곳 찾기)은 clearance 없이:
+    /// 옆 물건에 조금 걸려도 받치던 윗면을 뚫고 떨어지지 않게 (걸림은 충돌로 보인다).
+    /// 윗면 후보: 방에 보이는 기존 가구(room.objects — 이사 때 빠질 개인 가구도 지금 보이면 받침)와 내가 배치한 다른 가구
+    /// (others, 높이는 othersY — 높이를 모르는 가구는 빼고). 천장은 보지 않는다 (부르는 쪽이 띄울 수 있는 높이로 거른다)
+    static func supports(_ f: Rect2D, height: Double, room: Room,
+                         others: [(id: String, rect: Rect2D)] = [],
+                         othersY: [String: ClosedRange<Double>] = [:],
+                         clearance: Bool = true) -> [Support] {
+        guard f.area > 1e-9 else { return [] }
+        var cands: [(id: String, rect: Rect2D, bottom: Double, top: Double)] = []
+        for obj in room.objects {
+            let h = obj.dimensions.height / 2
+            cands.append((id: obj.objectId, rect: Rect2D.obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions),
+                          bottom: obj.position.y - h, top: obj.position.y + h))
+        }
+        for o in others {
+            if let y = othersY[o.id] { cands.append((id: o.id, rect: o.rect, bottom: y.lowerBound, top: y.upperBound)) }
+        }
+        var out: [Support] = []
+        for c in cands.sorted(by: { $0.top < $1.top }) where intersectionArea(f, c.rect) >= 0.8 * f.area {
+            if let last = out.last, c.top - last.top <= 0.01 { continue }
+            let lo = c.top, hi = c.top + height
+            // 그 윗면에 놓았을 때 다른 것과 높이 · 자리가 겹치면 (선반 칸이 낮다, 위에 다른 가구가 있다) 못 놓는다.
+            // 윗면이 1 cm 안으로 같은 이웃(책상 옆 0.5 cm 높은 서랍장)은 같은 높이로 보고 걸림이 아니다 (위의 1 cm 묶음과 같게)
+            let blocked = clearance && cands.contains { d in
+                d.id != c.id && d.top - c.top > 0.01 && min(hi, d.top) - max(lo, d.bottom) > 0.001 && overlap(f, d.rect) > 0
+            }
+            if !blocked { out.append(Support(top: c.top, id: c.id)) }
+        }
+        return out
+    }
+
+    /// 두 사각형이 겹치는 넓이 (m²). 볼록 다각형 자르기(Sutherland–Hodgman)
+    static func intersectionArea(_ a: Rect2D, _ b: Rect2D) -> Double {
+        var poly = outline(a)
+        let clip = outline(b)
+        let s: Double = signedArea(clip) >= 0 ? 1 : -1
+        for k in clip.indices {
+            let p = clip[k], q = clip[(k + 1) % clip.count]
+            func inside(_ v: (x: Double, z: Double)) -> Bool {
+                s * ((q.x - p.x) * (v.z - p.z) - (q.z - p.z) * (v.x - p.x)) >= -1e-12
+            }
+            var next: [(x: Double, z: Double)] = []
+            for m in poly.indices {
+                let cur = poly[m], prev = poly[(m + poly.count - 1) % poly.count]
+                let ci = inside(cur), pi = inside(prev)
+                if ci != pi {
+                    let d1x = cur.x - prev.x, d1z = cur.z - prev.z, d2x = q.x - p.x, d2z = q.z - p.z
+                    let t = ((p.x - prev.x) * d2z - (p.z - prev.z) * d2x) / (d1x * d2z - d1z * d2x)
+                    next.append((x: prev.x + t * d1x, z: prev.z + t * d1z))
+                }
+                if ci { next.append(cur) }
+            }
+            poly = next
+            if poly.isEmpty { return 0 }
+        }
+        return abs(signedArea(poly))
+    }
+
+    /// 사각형의 네 꼭짓점 (둘레 순서)
+    private static func outline(_ r: Rect2D) -> [(x: Double, z: Double)] {
+        let ux = axis(r.yawDeg), uz = axis(r.yawDeg + 90)
+        return [(1.0, 1.0), (1, -1), (-1, -1), (-1, 1)].map { sx, sz in
+            (x: r.cx + sx * ux.x * r.hx + sz * uz.x * r.hz, z: r.cz + sx * ux.z * r.hx + sz * uz.z * r.hz)
+        }
+    }
+
+    private static func signedArea(_ p: [(x: Double, z: Double)]) -> Double {
+        var a = 0.0
+        for i in p.indices {
+            let j = (i + 1) % p.count
+            a += p[i].x * p[j].z - p[j].x * p[i].z
+        }
+        return a / 2
+    }
+
     /// SAT: 두 OBB 의 최소 겹침 깊이. 겹치지 않으면 0.
     static func overlap(_ a: Rect2D, _ b: Rect2D) -> Double {
         let axes = [axis(a.yawDeg), axis(a.yawDeg + 90), axis(b.yawDeg), axis(b.yawDeg + 90)]

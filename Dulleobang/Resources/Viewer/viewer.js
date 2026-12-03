@@ -1895,12 +1895,14 @@ function setRay(e) {
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
 }
+let pickPoint = null;                 // pickFurniture 가 가구에 닿은 곳 (끌기 면을 고를 때 쓴다)
 function pickFurniture(e) {
   setRay(e);
+  pickPoint = null;
   for (const h of ray.intersectObjects(furnGroup.children, true)) {
     let o = h.object;
     while (o && !o.userData.fid) o = o.parent;
-    if (o) return o.userData.fid;
+    if (o) { pickPoint = h.point.clone(); return o.userData.fid; }
   }
   return null;
 }
@@ -1911,17 +1913,19 @@ function floorHit(e, y = room.floorY) {
   const p = new THREE.Vector3();
   return ray.ray.intersectPlane(floorPlane, p) ? p : null;
 }
-// 끌 때 쓸 수평면: 가구 밑면 → 윗면 → 바닥 순서로, 카메라 높이에서 30 cm 넘게 떨어져 있고 손가락이 닿는 첫 면
-// (밑면이면 가구가 손가락 밑에 그대로 따라온다). 카메라 높이에 가까운 면은 화면에서 납작해 손가락이 조금만 움직여도
-// 가구가 멀리 튄다 (1인칭으로 선반 높이를 볼 때). 모두 가까우면 닿는 면 가운데 카메라 높이에서 가장 먼 것.
-// 지평선 근처를 끌어도 clampToRoom 이 방 안에 붙잡는다
+// 끌 때 쓸 수평면: 손가락이 가구에 닿은 점의 높이 → 가구 밑면 → 윗면 → 바닥 순서로, 카메라 높이에서 30 cm 넘게
+// 떨어져 있고 손가락이 그 점 가까이(카메라에서 닿은 점까지 수평 거리의 1.5배 + 1 m 안)에서 닿는 첫 면.
+// 카메라 높이에 가까운 면은 화면에서 납작해, 먼 곳에서 닿는 면은 손가락이 조금만 움직여도 가구가 멀리 튄다
+// (1인칭으로 옷장 문을 잡을 때 바닥 면은 수십 m 밖에서 닿는다). 없으면 그 가운데 카메라 높이에서 가장 먼 면, 그것도 없으면 끌지 않는다
 function dragPlane(e, f) {
-  const y = f.root.position.y, cy = camera.position.y;
-  const cand = [y, y + f.dims.height, room.floorY];
+  const y = f.root.position.y, cy = camera.position.y, c = camera.position;
+  const hd = (p) => Math.hypot(p.x - c.x, p.z - c.z);
+  const reach = pickPoint ? 1.5 * hd(pickPoint) + 1 : Infinity;
+  const cand = [...(pickPoint ? [pickPoint.y] : []), y, y + f.dims.height, room.floorY];
   let best = null;
   for (const py of cand) {
     const p = floorHit(e, py);
-    if (!p) continue;
+    if (!p || hd(p) > reach) continue;
     if (Math.abs(cy - py) >= 0.3) return { planeY: py, p };
     if (Math.abs(cy - py) >= 0.05 && (!best || Math.abs(cy - py) > Math.abs(cy - best.planeY))) best = { planeY: py, p };
   }
