@@ -197,7 +197,8 @@ final class SpaceViewerModel: ObservableObject {
 
     /// keepPlaced: 입주 예상 ↔ 현재 모습을 오갈 때 저장 안 한 가구 배치를 그대로 가져간다.
     /// 불러오는 도중 다시 불리면(버튼을 연달아 누름) 나중 것만 반영한다
-    func load(keepPlaced: Bool = false) async {
+    @discardableResult
+    func load(keepPlaced: Bool = false) async -> LoadOutcome {
         loadGeneration += 1
         let generation = loadGeneration
         func isStale() -> Bool { generation != loadGeneration }
@@ -214,15 +215,9 @@ final class SpaceViewerModel: ObservableObject {
         }
         placed = []
         selectedId = nil
-        // 화면에 남은 장면의 방 정보: 새 장면을 뷰어에 보내기 전에 실패하면 되돌린다 (높이 · 받침 · 중력은 화면의 장면으로 잰다)
-        let shown = (room: room, baseFloorY: baseFloorY, boundsAdopted: boundsAdopted, removedIds: removedIds, objects: objects,
-                     previewRemovedIds: previewRemovedIds, names: names, dimensionsText: dimensionsText,
-                     openedMesh: openedMesh, nextMesh: nextMesh)
         do {
             let space = try await ListingAPI.space(listingId)
-            if isStale() { return }
-            spaceVersion = space.spaceVersion
-            objectsVersion = space.objectsVersion
+            if isStale() { return .stale }
             var room = Room(space: space)
             // 방 메시는 폰용 KTX2 판 → 대체판(48 MB) 순서로 열어 본다 (AI 팀 11.20). 모두 못 열면 점구름
             var meshes = space.phoneMeshCandidates, splat = space.threeDgsUri, points = space.pointsUri
@@ -230,7 +225,7 @@ final class SpaceViewerModel: ObservableObject {
             var roomStateFiles: Set<String> = []     // 서버가 이 입주 상태를 위해 가구를 빼고 새로 만든 장면 · 점 파일
             if case .movein(let rsId) = stateKind {
                 let rs = await readyRoomState(rsId, currentSpaceVersion: space.spaceVersion)
-                if isStale() { return }
+                if isStale() { return .stale }
                 if let rs {
                     room = room.applying(rs)
                     removed = rs.removedObjectIds
@@ -250,22 +245,6 @@ final class SpaceViewerModel: ObservableObject {
             hasPointsFallback = splat != nil || points != nil
             let (mesh, next) = Self.pickMesh(meshes, failed: failedMeshes, hasPoints: hasPointsFallback)
             let meshDropped = mesh == nil && !meshes.isEmpty      // 이 기기에서 메시가 모두 안 열렸다 → 점구름(가구도 점 안에 있다)으로
-            openedMesh = mesh
-            nextMesh = next
-            self.room = room
-            baseFloorY = room.floorY
-            boundsAdopted = false
-            removedIds = removed
-            objects = space.objects
-            // 미리 빼 본 가구는 장면을 다시 열어도(메시 대체판 · 점구름으로 바꿔 열 때 등) 계속 빼 둔다
-            if let ids = previewRemovedIds {
-                let keep = ids.filter { id in space.objects.contains { $0.objectId == id && $0.canRemove } }
-                previewRemovedIds = keep
-                self.room?.objects = space.objects.filter { !keep.contains($0.objectId) }
-            }
-            names = Fmt.objectNames(space.objects)
-            shots.reset()                               // 장면을 새로 여니 가구 사진도 새로 찍는다
-            dimensionsText = Self.dimensionsText(space.roomDimensions, room)
 
             let prog: @Sendable (Double) -> Void = { [weak self] p in Task { @MainActor in self?.progress = p } }
             var meshURL: String?, splatURL: String?, pointsURL: String?
@@ -283,7 +262,7 @@ final class SpaceViewerModel: ObservableObject {
             } else if room.walls.isEmpty {
                 throw ViewerError("이 매물은 아직 3D 데이터가 없습니다")
             }
-            if isStale() { return }
+            if isStale() { return .stale }
             // 방 메시도 스캔 파일도 없으면 뷰어가 벽 · 문 · 창 · 가구 정보로 단순한 3D 모형을 그린다
             // (데모 데이터 · RoomPlan 구조만 있는 매물)
 
@@ -296,14 +275,34 @@ final class SpaceViewerModel: ObservableObject {
                 loading = "가구 모델 내려받는 중 (\(i + 1)/\(modeled.count))"
                 progress = nil
                 if let url = try? await AssetCache.viewerURL(for: uri, defaultExt: "glb") { objectModels[o.objectId] = url }
-                if isStale() { return }
+                if isStale() { return .stale }
             }
 
             loading = "3D 뷰어 준비 중"
             progress = nil
             let ready = await viewer.waitUntilReady()
-            if isStale() { return }
+            if isStale() { return .stale }
             guard ready else { throw ViewerError("3D 뷰어를 시작하지 못했습니다 (인터넷 연결 확인)") }
+            // 여기서부터 새 장면: 방 정보를 바꾼다. 그 전에 실패하면(내려받기 · 뷰어 준비) 화면에 남은 앞 장면의 것을 그대로 둔다 —
+            // 높이 · 받침 · 중력 · 저장 버전은 화면의 장면으로 잰다 (구조 없는 방에서 새 장면의 임시 바닥으로 재면 가구가 기존 가구 속에)
+            spaceVersion = space.spaceVersion
+            objectsVersion = space.objectsVersion
+            openedMesh = mesh
+            nextMesh = next
+            baseFloorY = room.floorY
+            boundsAdopted = false
+            removedIds = removed
+            objects = space.objects
+            // 미리 빼 본 가구는 장면을 다시 열어도(메시 대체판 · 점구름으로 바꿔 열 때 등) 계속 빼 둔다 (내려받는 동안 바꿨으면 바꾼 것)
+            if let ids = previewRemovedIds {
+                let keep = ids.filter { id in space.objects.contains { $0.objectId == id && $0.canRemove } }
+                previewRemovedIds = keep
+                room.objects = space.objects.filter { !keep.contains($0.objectId) }
+            }
+            self.room = room
+            names = Fmt.objectNames(space.objects)
+            shots.reset()                               // 장면을 새로 여니 가구 사진도 새로 찍는다
+            dimensionsText = Self.dimensionsText(space.roomDimensions, room)
             viewer.call("setWalkOptions", WalkOptions.current)
             viewer.call("loadScene", ScenePayload(meshUrl: meshURL, objectModels: objectModels,
                                                   splatUrl: splatURL, pointsUrl: pointsURL, room: RoomPayload(room),
@@ -316,11 +315,11 @@ final class SpaceViewerModel: ObservableObject {
             hasScene = true
             if let carried {
                 for p in carried {
-                    if isStale() { return }
+                    if isStale() { return .stale }
                     await add(p.furniture, x: p.x, z: p.z, yaw: p.yaw, elevation: p.elevation, supportedBy: p.supportedBy)
                 }
             }
-            if isStale() { return }
+            if isStale() { return .stale }
             pendingCarry = nil
             // 처음 열 때, 또는 저장된 배치를 되살리다 장면을 다시 연 경우 (이미 놓인 가구는 add 가 건너뛴다)
             if restorePending {
@@ -330,31 +329,23 @@ final class SpaceViewerModel: ObservableObject {
                 recheckAll()
             }
         } catch {
-            if isStale() { return }
+            if isStale() { return .stale }
             // 앞 장면이 화면에 남아 있으면 기다리던 가구는 그 장면에 넣는다. 장면이 없으면 버린다
             if hasScene { sceneSentGeneration = generation } else { failedGeneration = generation }
             pendingCarry = nil
             if let carried { placed = carried }     // 씬을 못 바꿨으니 화면에 남은 가구를 계속 다룰 수 있게
-            // 새 장면은 뷰어에 가지 않았다 (loadScene 앞에서만 실패한다): 방 정보도 화면에 남은 앞 장면 것으로 되돌린다.
-            // 안 그러면 구조 없는 방에서 새 장면의 임시 바닥(0)으로 높이를 재어 가구가 기존 가구 속에 들어간다
-            if hasScene {
-                room = shown.room
-                baseFloorY = shown.baseFloorY
-                boundsAdopted = shown.boundsAdopted
-                removedIds = shown.removedIds
-                objects = shown.objects
-                previewRemovedIds = shown.previewRemovedIds
-                names = shown.names.merging(names) { old, _ in old }
-                dimensionsText = shown.dimensionsText
-                openedMesh = shown.openedMesh
-                nextMesh = shown.nextMesh
-            }
+            // (새 장면은 뷰어에 가지 않았다: loadScene 앞에서만 실패하고, 방 정보는 loadScene 때 바뀌니 화면의 앞 장면 것 그대로)
             self.error = error.userMessage
             loading = nil
             // 저장된 배치를 되살리던 중이었으면 화면에 남은 앞 장면에서 이어서 (이미 놓인 것은 건너뛴다)
             if hasScene && restorePending { await restorePlacements(isStale: isStale) }
+            return .failed
         }
+        return .sent
     }
+
+    /// load() 의 결과: 새 장면을 뷰어에 보냈다 · 보내기 전에 실패했다 (앞 장면이 남아 있으면 그대로) · 나중 load 에 밀렸다
+    enum LoadOutcome { case sent, failed, stale }
 
     /// 열 방 메시 고르기: 이 기기에서 안 열린 판은 건너뛴다. 모두 안 열렸으면 nil(점구름으로),
     /// 점구름도 없으면 마지막 판을 다시 열어 본다. next = 이것을 못 열면 다음에 열 판
@@ -468,11 +459,12 @@ final class SpaceViewerModel: ObservableObject {
             for i in placed.indices where placed[i].supportedBy == nil {
                 setElevation(i, placed[i].elevation, supportedBy: nil)
             }
-            // 천장을 모를 때 쌓은 것이 바닥부터 쌓아도 천장을 넘으면: 넘는 가구는 천장 아래로 내려 띄운 것으로 (낮은 것부터)
+            // 천장을 모를 때 쌓은 것이 천장을 넘으면 천장 아래로 (낮은 것부터). 띄운 가구는 띄운 채로, 얹힌 가구는 받침을 적어 둔 채
+            // 내려서 받침 위가 아니게 되니 settleOrphans 가 떨어뜨린다 (띄우면 받침 속에 박히거나 숨긴 받침 자리에 떠 있다)
             for id in placed.sorted(by: { $0.elevation < $1.elevation }).map(\.id) {
                 guard let k = placed.firstIndex(where: { $0.id == id }) else { continue }
                 let top = maxElevation(placed[k].dims)
-                if placed[k].elevation > top + 0.0001 { setElevation(k, top, supportedBy: nil) }
+                if placed[k].elevation > top + 0.0001 { setElevation(k, top, supportedBy: placed[k].supportedBy) }
             }
             settleOrphans()
             recheckAll()
@@ -545,8 +537,9 @@ final class SpaceViewerModel: ObservableObject {
             guard !placed.contains(where: { $0.id == f.id }) else { return }
             names[f.id] = f.label
             let lift = clampElevation(elevation, dims: dims)
-            // 천장에 맞춰 깎였으면 저장된 받침 위가 아니다: 띄운 것으로
-            let on = lift < 0.005 || lift < elevation - 0.0001 ? nil : supportedBy
+            // 천장에 맞춰 깎였으면 받침 위가 아니다: 받침은 적어 둔 채로 두어 되살리기 · 다시 열기 끝의 settleOrphans 가 아래로
+            // 떨어뜨린다 (띄우면 받침 속에 박힌다. .bounds 와 같은 규칙)
+            let on = lift < 0.005 ? nil : supportedBy
             placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: lift, supportedBy: on))
             viewer.call("addFurniture", FurniturePayload(id: f.id, url: url, dims: dims, x: x, z: z, yaw: yaw,
                                                          elevation: lift, label: f.label, kind: f.category))
@@ -633,9 +626,11 @@ final class SpaceViewerModel: ObservableObject {
     private func settleIfResting(_ i: Int) {
         guard placed[i].supportedBy != nil || placed[i].elevation < 0.005 else { return }
         // 저장된 배치를 되살리는 중(가구가 하나씩 돌아오는 중)에 받침이 아직 안 돌아왔으면 그대로 둔다:
-        // 끝날 때의 settleOrphans 가 본다 (안 그러면 먼저 돌아온 위 가구를 만지기만 해도 영영 떨어진다)
-        if restorePending || pendingCarry != nil, let s = placed[i].supportedBy,
-           !placed.contains(where: { $0.id == s }), !(room?.objects.contains { $0.objectId == s } ?? false) { return }
+        // 끝날 때의 settleOrphans 가 본다 (안 그러면 먼저 돌아온 위 가구를 만지기만 해도 영영 떨어진다).
+        // 이미 돌아왔다가 뺀 받침(restoreHandled)은 다시 오지 않으니 바로 떨어진다
+        if let s = placed[i].supportedBy, !placed.contains(where: { $0.id == s }),
+           !(room?.objects.contains { $0.objectId == s } ?? false),
+           (restorePending && !restoreHandled.contains(s)) || (pendingCarry?.contains { $0.id == s } ?? false) { return }
         let bottom = placed[i].elevation
         let on = stackLevels(i, clearance: false).last { $0.elevation <= bottom + 0.01 }
         setElevation(i, on?.elevation ?? 0, supportedBy: on?.id)
@@ -900,15 +895,23 @@ final class SpaceViewerModel: ObservableObject {
     }
 
     func showRoomState(_ roomStateId: String) async {
-        stateKind = .movein(roomStateId)
-        previewRemovedIds = nil                 // 서버가 만든 입주 예상으로 바꾸면 미리 빼 본 것은 버린다
-        await load(keepPlaced: true)
+        await switchState(to: .movein(roomStateId))  // 서버가 만든 입주 예상으로 바꾸면 미리 빼 본 것은 버린다
     }
 
     func showCurrent() async {
-        stateKind = .current
+        await switchState(to: .current)
+    }
+
+    /// 상태를 바꿔 다시 연다. 새 장면을 못 보냈고 앞 장면이 화면에 남아 있으면 상태 · 미리 빼 본 가구도 그 장면 것으로 되돌린다
+    /// (뷰어는 그 가구를 계속 숨기고 있고, 같은 버튼으로 다시 시도할 수 있게)
+    private func switchState(to kind: RoomStateKind) async {
+        let before = (kind: stateKind, preview: previewRemovedIds)
+        stateKind = kind
         previewRemovedIds = nil
-        await load(keepPlaced: true)
+        if await load(keepPlaced: true) == .failed && hasScene {
+            stateKind = before.kind
+            previewRemovedIds = before.preview
+        }
     }
 }
 
