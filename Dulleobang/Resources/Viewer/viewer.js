@@ -680,7 +680,7 @@ function adoptScanBounds() {
   if (b.isEmpty() || !Number.isFinite(b.min.x)) return;
   const v = (p) => ({ x: p.x, y: p.y, z: p.z });
   const dy = b.min.y - (room ? room.floorY : 0);
-  room = { ...room, floorY: b.min.y, ceilingY: b.max.y, bboxMin: v(b.min), bboxMax: v(b.max) };
+  room = { ...room, floorY: b.min.y, ceilingY: b.max.y, bboxMin: v(b.min), bboxMax: v(b.max), adopted: true };
   // 이미 놓은 가구는 새 바닥으로 함께 옮긴다: 바닥에서 띄운 높이(앱의 elevation)는 그대로
   if (dy) for (const f of furn.values()) { f.root.position.y += dy; placeFloorMarks(f); }
   post({ type: 'bounds', min: room.bboxMin, max: room.bboxMax });
@@ -1653,11 +1653,18 @@ function floorHit(e, y = room.floorY) {
   const p = new THREE.Vector3();
   return ray.ray.intersectPlane(floorPlane, p) ? p : null;
 }
-// 끌 때 쓸 수평면의 높이: 가구의 밑면 (위에서 보면 그 면을, 1인칭으로 눈보다 높은 선반을 올려다보면 그 밑면을 끈다).
-// 다만 카메라가 그 높이의 30 cm 안이면 그 면은 화면에서 납작해 손가락이 조금만 움직여도 가구가 멀리 튄다 → 바닥 면으로 끈다
-function dragPlaneY(f) {
-  const y = f.root.position.y;
-  return Math.abs(camera.position.y - y) > 0.3 ? y : room.floorY;
+// 끌 때 쓸 수평면: 가구 밑면 · 윗면 · 바닥 가운데 카메라 높이에서 가장 먼 것 중 손가락이 닿는 것.
+// 카메라 높이에 가까운 면은 화면에서 납작해 손가락이 조금만 움직여도 가구가 멀리 튄다 (1인칭으로 선반 높이를 볼 때).
+// 위에서 보면 띄운 가구는 대개 밑면(손가락 밑에 그대로 따라온다), 올려다보면 밑면, 눈높이의 가구는 바닥이나 윗면
+function dragPlane(e, f) {
+  const y = f.root.position.y, cy = camera.position.y;
+  const cand = [y, y + f.dims.height, room.floorY].sort((a, b) => Math.abs(cy - b) - Math.abs(cy - a));
+  for (const py of cand) {
+    if (Math.abs(cy - py) < 0.05) break;      // 남은 면은 모두 눈높이: 끌지 않는다
+    const p = floorHit(e, py);
+    if (p && p.distanceTo(camera.position) < 30) return { planeY: py, p };
+  }
+  return null;
 }
 // 방 범위 안으로 (지평선 근처를 끌어도 가구가 방 밖 멀리 날아가지 않게)
 function clampToRoom(p) {
@@ -1681,12 +1688,10 @@ document.addEventListener('pointerdown', (e) => {
   fingers.add(e.pointerId);
   const id = pickFurniture(e);
   if (id && id === selected && fingers.size === 1) {
-    const f = furn.get(id);
-    let planeY = dragPlaneY(f), p = floorHit(e, planeY);
-    if (!p && planeY !== room.floorY) { planeY = room.floorY; p = floorHit(e, planeY); }   // 그 면에 안 닿으면 바닥 면
-    if (p) {
+    const f = furn.get(id), hit = dragPlane(e, f);
+    if (hit) {
       // 터치한 곳과 가구 중심의 차이를 지키며 끈다 (닿는 면이 없으면 끌지 않는다: 가구가 멀리 튀지 않게)
-      drag = { id, pid: e.pointerId, planeY, off: f.root.position.clone().sub(p) };
+      drag = { id, pid: e.pointerId, planeY: hit.planeY, off: f.root.position.clone().sub(hit.p) };
       controls.enabled = false;
       e.stopPropagation();
     } else {
@@ -1794,7 +1799,9 @@ async function addFurniture(f) {
     stem.raycast = () => {};
     root.add(pad, lines, lb, shadow, stem);
     // 띄운 높이는 천장 아래로 (불러오는 사이 뷰어가 방 메시에서 바닥 · 천장을 다시 잡았을 수 있다; 앱도 같은 식으로 맞춘다)
-    const maxLift = room ? Math.max(0, room.ceilingY - room.floorY - f.dims.height) : Infinity;
+    // (방 구조가 없는 매물에서 아직 방 메시로 천장을 못 잡았으면 어림 천장이라 깎지 않는다: 앱이 .bounds 때 맞춘다)
+    const guessCeil = !room || (room.hasGeometry === false && !room.adopted);
+    const maxLift = guessCeil ? Infinity : Math.max(0, room.ceilingY - room.floorY - f.dims.height);
     root.position.set(f.x, (room ? room.floorY : 0) + Math.min(Math.max(0, f.elevation || 0), maxLift), f.z);
     root.rotation.y = (f.yaw || 0) * D2R;
     furnGroup.add(root);
