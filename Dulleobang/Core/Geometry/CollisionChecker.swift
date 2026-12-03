@@ -33,9 +33,19 @@ enum CollisionChecker {
     ///   - f: 가구 상면 사각형
     ///   - topY: 가구 상단 높이 (창문 판정용)
     ///   - others: 이미 배치된 다른 가구들 (id, 사각형)
+    ///   - yRange: 이 가구가 차지하는 높이 구간(방 좌표 y). 주면 높이가 겹치는 것끼리만 부딪힌다 (벽 선반 아래 책상,
+    ///     책상 위 스탠드). nil 이면 예전처럼 바닥에서 topY 까지로 보고 높이는 따지지 않는다
+    ///   - othersY: 다른 가구들의 높이 구간 (id → 구간). 없는 가구는 높이를 따지지 않는다
     static func check(_ f: Rect2D, topY: Double, room: Room,
-                      others: [(id: String, rect: Rect2D)] = []) -> [CollisionInfo] {
+                      others: [(id: String, rect: Rect2D)] = [],
+                      yRange: ClosedRange<Double>? = nil,
+                      othersY: [String: ClosedRange<Double>] = [:]) -> [CollisionInfo] {
         var result: [CollisionInfo] = []
+        /// 높이 구간이 겹치는가 (1 mm 미만으로 맞닿은 건 겹침이 아님: 책상 위에 올린 스탠드)
+        func overlapsY(_ lo: Double, _ hi: Double) -> Bool {
+            guard let y = yRange else { return true }
+            return min(y.upperBound, hi) - max(y.lowerBound, lo) > 0.001
+        }
 
         // 1) 방 경계
         var ex = 0.0
@@ -62,7 +72,7 @@ enum CollisionChecker {
         }
 
         // 3) 문: 여닫는 공간까지 막으면 안 됨
-        for o in room.doors {
+        for o in room.doors where overlapsY(o.position.y - o.dimensions.height / 2, o.position.y + o.dimensions.height / 2) {
             let r = Rect2D.obb(o.position, yaw: o.rotation.yaw, dims: o.dimensions, minDepth: doorClearance)
             let d = overlap(f, r)
             if d > 0 { result.append(CollisionInfo(with: o.id, type: "door", overlap: d)) }
@@ -71,7 +81,7 @@ enum CollisionChecker {
         // 4) 창문: 가구 상단이 창틀보다 높을 때만
         for o in room.windows {
             let sill = o.position.y - o.dimensions.height / 2
-            guard topY > sill else { continue }
+            guard topY > sill, overlapsY(sill, o.position.y + o.dimensions.height / 2) else { continue }
             let r = Rect2D.obb(o.position, yaw: o.rotation.yaw, dims: o.dimensions, minDepth: windowMinDepth)
             let d = overlap(f, r)
             if d > 0 { result.append(CollisionInfo(with: o.id, type: "window", overlap: d)) }
@@ -79,13 +89,15 @@ enum CollisionChecker {
 
         // 5) 남아 있는 기존 가구: 원래 모습에서는 뺄 수 있는 개인 가구를 제외(이사 때 빠진다고 보고),
         //    입주 상태에서는 내가 빼지 않고 남긴 가구까지 모두 넣는다
-        for obj in room.objects where CollisionChecker.blocks(obj, in: room) {
+        for obj in room.objects where CollisionChecker.blocks(obj, in: room)
+                && overlapsY(obj.position.y - obj.dimensions.height / 2, obj.position.y + obj.dimensions.height / 2) {
             let d = overlap(f, .obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions))
             if d > 0 { result.append(CollisionInfo(with: obj.objectId, type: "object", overlap: d)) }
         }
 
         // 6) 내가 배치한 다른 가구
         for o in others {
+            if let oy = othersY[o.id], !overlapsY(oy.lowerBound, oy.upperBound) { continue }
             let d = overlap(f, o.rect)
             if d > 0 { result.append(CollisionInfo(with: o.id, type: "furniture", overlap: d)) }
         }

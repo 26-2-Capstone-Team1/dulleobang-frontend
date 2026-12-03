@@ -1633,9 +1633,10 @@ function pickFurniture(e) {
   }
   return null;
 }
-function floorHit(e) {
+// y: 그 높이의 수평면 (기본: 바닥). 띄운 가구는 그 밑면 높이에서 끌어야 손가락 밑에 그대로 따라온다
+function floorHit(e, y = room.floorY) {
   setRay(e);
-  floorPlane.constant = -room.floorY;
+  floorPlane.constant = -y;
   const p = new THREE.Vector3();
   return ray.ray.intersectPlane(floorPlane, p) ? p : null;
 }
@@ -1654,7 +1655,7 @@ document.addEventListener('pointerdown', (e) => {
   fingers.add(e.pointerId);
   const id = pickFurniture(e);
   if (id && id === selected && fingers.size === 1) {
-    const f = furn.get(id), p = floorHit(e);
+    const f = furn.get(id), p = floorHit(e, f.root.position.y);
     drag = { id, pid: e.pointerId, off: p ? f.root.position.clone().sub(p) : new THREE.Vector3() };
     controls.enabled = false;
     e.stopPropagation();
@@ -1666,11 +1667,11 @@ document.addEventListener('pointerdown', (e) => {
 
 document.addEventListener('pointermove', (e) => {
   if (!drag || e.pointerId !== drag.pid) return;
-  const p = floorHit(e);
+  const f = furn.get(drag.id);
+  const p = f ? floorHit(e, f.root.position.y) : null;
   if (p) {
-    const f = furn.get(drag.id);
     p.add(drag.off);
-    f.root.position.set(snap(p.x, SNAP_POS), room.floorY, snap(p.z, SNAP_POS));
+    f.root.position.set(snap(p.x, SNAP_POS), f.root.position.y, snap(p.z, SNAP_POS));   // 띄운 높이는 그대로 (높이는 앱의 위 · 아래 버튼)
     const now = performance.now();
     if (now - lastSent > 50) { lastSent = now; sendTransform(drag.id, false); }
   }
@@ -1733,11 +1734,20 @@ async function addFurniture(f) {
     lines.position.y = f.dims.height / 2;
     const lb = label(f.label || '가구', 'furn');
     lb.position.y = f.dims.height + 0.1;
-    root.add(pad, lines, lb);
-    root.position.set(f.x, room ? room.floorY : 0, f.z);
+    // 띄워 놓은 가구(벽 선반 · 책상 위 스탠드): 바닥에 옅은 발자국 + 바닥까지 세로선 → 위에서 봐도 높이와 자리가 보인다
+    const shadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(f.dims.width, f.dims.depth),
+      new THREE.MeshBasicMaterial({ color: GREEN, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    const stem = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -1, 0)]),
+                                new THREE.LineBasicMaterial({ color: GREEN, transparent: true, opacity: 0.7 }));
+    root.add(pad, lines, lb, shadow, stem);
+    root.position.set(f.x, (room ? room.floorY : 0) + (f.elevation || 0), f.z);
     root.rotation.y = (f.yaw || 0) * D2R;
     furnGroup.add(root);
-    furn.set(f.id, { root, pad, lines, label: lb, dims: f.dims });
+    furn.set(f.id, { root, pad, lines, label: lb, dims: f.dims, shadow, stem });
+    placeFloorMarks(furn.get(f.id));
     select(f.id);
     post({ type: 'furnitureLoaded', id: f.id });
   } catch (e) {
@@ -1751,14 +1761,31 @@ function setFurnitureState(id, ok) {
   const c = ok ? GREEN : RED;
   f.pad.material.color.setHex(c);
   f.lines.material.color.setHex(c);
+  f.shadow?.material.color.setHex(c);
+  f.stem?.material.color.setHex(c);
   f.label.element.classList.toggle('bad', !ok);
 }
 
-function setFurnitureTransform(id, x, z, yaw) {
+// elevation: 바닥에서 가구 밑면까지 (m). 없으면 지금 높이 그대로
+function setFurnitureTransform(id, x, z, yaw, elevation) {
   const f = furn.get(id);
   if (!f) return;
-  f.root.position.set(x, room ? room.floorY : 0, z);
+  const floor = room ? room.floorY : 0;
+  const y = typeof elevation === 'number' ? floor + elevation : f.root.position.y;
+  f.root.position.set(x, y, z);
   f.root.rotation.y = yaw * D2R;
+  placeFloorMarks(f);
+}
+
+// 띄운 가구의 바닥 발자국 · 세로선: 바닥에 있으면 숨기고, 떠 있으면 바닥까지 늘린다 (root 좌표: 밑면이 0)
+function placeFloorMarks(f) {
+  if (!f || !f.shadow) return;
+  const lift = f.root.position.y - (room ? room.floorY : 0);
+  const up = lift > 0.005;
+  f.shadow.visible = up;
+  f.stem.visible = up;
+  f.shadow.position.y = -lift + 0.01;
+  f.stem.scale.y = Math.max(lift, 1e-3);
 }
 
 function removeFurniture(id) {

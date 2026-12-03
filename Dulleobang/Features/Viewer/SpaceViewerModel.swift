@@ -24,12 +24,16 @@ struct PlacedItem: Identifiable {
     var x: Double
     var z: Double
     var yaw: Double
+    /// 바닥에서 가구 밑면까지의 높이(m). 0 = 바닥에 놓임. 벽 선반 · 책상 위 스탠드처럼 띄워 놓을 때 (높이 축, 12.03)
+    var elevation: Double = 0
     var collisions: [CollisionInfo] = []
 
     var id: String { furniture.furnitureId }
     var ok: Bool { collisions.isEmpty }
     var dims: Dimensions { furniture.dimensions ?? Dimensions(width: 1, height: 1, depth: 1) }
     var rect: Rect2D { .furniture(x: x, z: z, yaw: yaw, dims: dims) }
+    /// 이 가구가 차지하는 높이 구간 (바닥 기준이 아니라 방 좌표의 y)
+    func yRange(floorY: Double) -> ClosedRange<Double> { (floorY + elevation)...(floorY + elevation + dims.height) }
 }
 
 // JS 로 넘기는 페이로드 (viewer.js 의 DV.loadScene / DV.addFurniture 인자)
@@ -61,6 +65,7 @@ struct FurniturePayload: Encodable {
     let id: String, url: String                 // url == "box" 이면 GLB 없이 종류(kind)에 맞는 단순 모형을 그린다
     let dims: Dimensions
     let x: Double, z: Double, yaw: Double
+    let elevation: Double                       // 바닥에서 밑면까지 (m)
     let label: String
     let kind: String?
 }
@@ -278,7 +283,7 @@ final class SpaceViewerModel: ObservableObject {
             viewer.call("setOverlay", overlay)
             pendingCarry = nil
             if let carried {
-                for p in carried { await add(p.furniture, x: p.x, z: p.z, yaw: p.yaw) }
+                for p in carried { await add(p.furniture, x: p.x, z: p.z, yaw: p.yaw, elevation: p.elevation) }
             } else {
                 await restorePlacements()
             }
@@ -308,7 +313,9 @@ final class SpaceViewerModel: ObservableObject {
         }
         for p in list {
             guard let f = try? await FurnitureAPI.get(p.furnitureId) else { continue }
-            await add(f, x: p.position.x, z: p.position.z, yaw: p.rotation.yaw)
+            // position.y 는 가구 밑면 높이 (저장할 때 바닥 + 띄운 높이). 예전 저장(바닥)이면 0
+            let lift = room.map { p.position.y - $0.floorY } ?? 0
+            await add(f, x: p.position.x, z: p.position.z, yaw: p.rotation.yaw, elevation: max(0, lift))
         }
     }
 
@@ -419,7 +426,7 @@ final class SpaceViewerModel: ObservableObject {
         }
     }
 
-    private func add(_ f: Furniture, x: Double, z: Double, yaw: Double) async {
+    private func add(_ f: Furniture, x: Double, z: Double, yaw: Double, elevation: Double = 0) async {
         guard let uri = f.modelUri, let dims = f.dimensions else { return }
         do {
             let url: String
@@ -429,9 +436,10 @@ final class SpaceViewerModel: ObservableObject {
                 url = try await AssetCache.viewerURL(for: uri, defaultExt: "glb")
             }
             names[f.id] = f.label
-            placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw))
+            let lift = clampElevation(elevation, dims: dims)
+            placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: lift))
             viewer.call("addFurniture", FurniturePayload(id: f.id, url: url, dims: dims, x: x, z: z, yaw: yaw,
-                                                         label: f.label, kind: f.category))
+                                                         elevation: lift, label: f.label, kind: f.category))
             recheckAll()
         } catch {
             self.error = "가구 모델을 내려받지 못했습니다: \(error.userMessage)"
@@ -442,8 +450,48 @@ final class SpaceViewerModel: ObservableObject {
         guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
         let step = AppConfig.shared.snapYawDeg
         placed[i].yaw = Self.normalize(((placed[i].yaw + delta) / step).rounded() * step)
-        viewer.call("setFurnitureTransform", id, placed[i].x, placed[i].z, placed[i].yaw)
+        viewer.call("setFurnitureTransform", id, placed[i].x, placed[i].z, placed[i].yaw, placed[i].elevation)
         recheckAll()
+    }
+
+    // MARK: - 높이 (y축)
+
+    /// 높이 버튼 한 번에 움직이는 양 (m)
+    static let elevationStep = 0.05
+
+    /// 고른 가구를 위아래로 (delta m, + 가 위). 바닥 아래로 · 천장 위로는 못 간다. 5 cm 눈금에 맞춘다
+    func raiseSelected(by delta: Double) {
+        guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
+        let step = Self.elevationStep
+        setElevation(i, ((placed[i].elevation + delta) / step).rounded() * step)
+    }
+
+    /// 고른 가구를 바닥에 내려놓는다
+    func dropSelectedToFloor() {
+        guard let id = selectedId, let i = placed.firstIndex(where: { $0.id == id }) else { return }
+        setElevation(i, 0)
+    }
+
+    /// 고른 가구를 더 올릴 수 있는가 (천장 아래) · 내릴 수 있는가 (바닥 위)
+    var canRaiseSelected: Bool { selected.map { $0.elevation < maxElevation($0.dims) - 0.001 } ?? false }
+    var canLowerSelected: Bool { selected.map { $0.elevation > 0.001 } ?? false }
+
+    private func setElevation(_ i: Int, _ value: Double) {
+        let v = clampElevation(value, dims: placed[i].dims)
+        guard abs(v - placed[i].elevation) > 0.0001 else { return }
+        placed[i].elevation = v
+        viewer.call("setFurnitureTransform", placed[i].id, placed[i].x, placed[i].z, placed[i].yaw, v)
+        recheckAll()
+    }
+
+    /// 띄울 수 있는 가장 높은 곳: 천장 − 가구 높이 (방 높이를 모르면 2.4 m 천장)
+    private func maxElevation(_ dims: Dimensions) -> Double {
+        let h = room.map { $0.ceilingY - $0.floorY } ?? 2.4
+        return max(0, h - dims.height)
+    }
+
+    private func clampElevation(_ v: Double, dims: Dimensions) -> Double {
+        min(max(0, v), maxElevation(dims))
     }
 
     func removeSelected() {
@@ -456,8 +504,8 @@ final class SpaceViewerModel: ObservableObject {
 
     func save(overwrite: Bool = false) async {
         let y = room?.floorY ?? 0
-        let list = placed.map {
-            Placement(furnitureId: $0.id, position: Vec3(x: $0.x, y: y, z: $0.z), rotation: Rotation(yaw: $0.yaw),
+        let list = placed.map {                     // position.y = 가구 밑면 높이 (바닥 + 띄운 높이)
+            Placement(furnitureId: $0.id, position: Vec3(x: $0.x, y: y + $0.elevation, z: $0.z), rotation: Rotation(yaw: $0.yaw),
                       isPlaceable: $0.ok, collisions: $0.collisions)
         }
         do {
@@ -475,8 +523,12 @@ final class SpaceViewerModel: ObservableObject {
         guard let room else { return }
         for i in placed.indices {
             let others = placed.indices.filter { $0 != i }.map { (id: placed[$0].id, rect: placed[$0].rect) }
-            placed[i].collisions = CollisionChecker.check(placed[i].rect, topY: room.floorY + placed[i].dims.height,
-                                                          room: room, others: others)
+            let othersY = Dictionary(uniqueKeysWithValues: placed.indices.filter { $0 != i }
+                                        .map { (placed[$0].id, placed[$0].yRange(floorY: room.floorY)) })
+            let yr = placed[i].yRange(floorY: room.floorY)
+            // 높이가 겹치는 것끼리만 부딪힌다: 벽 선반은 그 아래 책상 · 침대와, 책상 위 스탠드는 책상과 겹치지 않는다
+            placed[i].collisions = CollisionChecker.check(placed[i].rect, topY: yr.upperBound, room: room, others: others,
+                                                          yRange: yr, othersY: othersY)
         }
         pushStates()
     }

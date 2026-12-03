@@ -563,6 +563,10 @@ SDK 연결은 `App/Session.swift` 의 `SocialLogin` 한 곳입니다(2026-11-19 
 - Swift → JS: `window.DV.loadScene / setMode('walk'|'overview') / resetView / setOverlay / setObjectOwnership / setRemovedObjects / addFurniture / setFurnitureState / setFurnitureTransform / removeFurniture`
 - JS → Swift: `ready / loaded / progress / error / select / transform / furnitureLoaded / bounds`
 - **충돌 판정은 Swift(`CollisionChecker`)가 합니다.** JS 는 드래그 중 위치를 보내고 결과 색(초록/빨강)만 칠합니다 → 규칙이 한 곳에만 있고 XCTest 로 검증됩니다.
+- **가구 높이(y축, 12.03)**: 고른 가구 카드의 ↑ ↓(5 cm씩) · 바닥으로 버튼으로 띄워 놓을 수 있습니다(벽 선반 · 책상 위 스탠드). 바닥 아래 · 천장 위로는 못 가고,
+  끌어서 옮겨도 높이는 그대로입니다. 띄운 가구는 바닥에 옅은 발자국과 바닥까지 세로선을 그립니다. 충돌은 **높이가 겹치는 것끼리만**(가구끼리 · 기존 가구 · 문 · 창,
+  벽 · 방 경계는 항상) 판정하므로 책상 위로 띄운 선반은 책상과 부딪히지 않습니다. 저장하는 `Placement.position.y` 는 가구 밑면 높이(바닥 + 띄운 높이, 예전 저장은 바닥 = 0 cm).
+  `setFurnitureTransform(id, x, z, yaw, elevation?)` · `addFurniture({…, elevation})` 의 `elevation` 은 바닥에서 밑면까지(m). AI 쪽 `collision.json` 9절(`vertical.z_range` · `supports`)을 쓰면 가구별 허용 높이 · 올려 놓을 윗면으로 바로 이어집니다.
 - **1인칭 자유 이동 (앱 제안 11.20, `viewer.js` camera modes)**:
   - 자유도: 바닥과 나란히만 걷고 벽에서 0.25 m 안으로는 못 들어감(벽 쪽 성분만 빼서 벽을 따라 미끄러짐). 가구는 막지 않음(가구 사이로 지나다님).
     눈높이 = 발밑 바닥 + 눈높이 바 값(25 cm 이하 단차 · 문턱은 따라감), 좌우 360°, 위아래 ±80°, 롤 0(비틀기 무시), 화각 30–90°(기본 72°).

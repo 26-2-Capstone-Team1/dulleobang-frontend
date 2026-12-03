@@ -126,4 +126,50 @@ final class CollisionCheckerTests: XCTestCase {
         XCTAssertEqual(r.placements.count, 2)
         XCTAssertLessThan(r.freeArea, 12)
     }
+
+    // MARK: - 높이 축 (12.03): 높이가 겹치는 것끼리만 부딪힌다
+
+    /// 책상(0 ~ 0.74 m) 위로 띄운 벽 선반(1.2 ~ 1.5 m)은 같은 자리여도 부딪히지 않는다
+    func testRaisedShelfOverDeskDoesNotCollide() {
+        let desk = Rect2D(cx: 0, cz: 1.5, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let shelf = Rect2D(cx: 0, cz: 1.6, hx: 0.5, hz: 0.15, yawDeg: 0)
+        let r = CollisionChecker.check(shelf, topY: 1.5, room: room(), others: [(id: "desk", rect: desk)],
+                                       yRange: 1.2...1.5, othersY: ["desk": 0...0.74])
+        XCTAssertFalse(r.contains { $0.type == "furniture" })
+    }
+
+    /// 같은 선반을 책상 높이까지 내리면 부딪힌다
+    func testLoweredShelfIntoDeskCollides() {
+        let desk = Rect2D(cx: 0, cz: 1.5, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let shelf = Rect2D(cx: 0, cz: 1.6, hx: 0.5, hz: 0.15, yawDeg: 0)
+        let r = CollisionChecker.check(shelf, topY: 0.9, room: room(), others: [(id: "desk", rect: desk)],
+                                       yRange: 0.6...0.9, othersY: ["desk": 0...0.74])
+        XCTAssertTrue(r.contains { $0.type == "furniture" && $0.with == "desk" })
+    }
+
+    /// 책상 상판에 딱 올린 스탠드(밑면 = 상판 높이)는 겹침이 아니다
+    func testItemRestingOnDeskTopDoesNotCollide() {
+        let desk = Rect2D(cx: 0, cz: 0, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let lamp = Rect2D(cx: 0, cz: 0, hx: 0.1, hz: 0.1, yawDeg: 0)
+        let r = CollisionChecker.check(lamp, topY: 1.14, room: room(), others: [(id: "desk", rect: desk)],
+                                       yRange: 0.74...1.14, othersY: ["desk": 0...0.74])
+        XCTAssertTrue(r.isEmpty)
+    }
+
+    /// 높이를 주지 않으면 예전처럼 높이와 상관없이 판정한다 (매물 비교 · 자동 배치)
+    func testWithoutHeightsBehavesAsBefore() {
+        let desk = Rect2D(cx: 0, cz: 1.5, hx: 0.6, hz: 0.3, yawDeg: 0)
+        let shelf = Rect2D(cx: 0, cz: 1.6, hx: 0.5, hz: 0.15, yawDeg: 0)
+        let r = CollisionChecker.check(shelf, topY: 1.5, room: room(), others: [(id: "desk", rect: desk)])
+        XCTAssertTrue(r.contains { $0.type == "furniture" })
+    }
+
+    /// 창 아래(창틀 0.9 m)에 낮게 띄운 선반은 창을 가리지 않고, 창 높이까지 올리면 가린다
+    func testRaisedItemAgainstWindow() {
+        let shelf = Rect2D(cx: 0, cz: 1.85, hx: 0.4, hz: 0.12, yawDeg: 0)
+        let low = CollisionChecker.check(shelf, topY: 0.8, room: room(), yRange: 0.5...0.8)
+        XCTAssertFalse(low.contains { $0.type == "window" })
+        let high = CollisionChecker.check(shelf, topY: 1.5, room: room(), yRange: 1.2...1.5)
+        XCTAssertTrue(high.contains { $0.type == "window" })
+    }
 }
