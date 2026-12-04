@@ -88,8 +88,8 @@ enum CollisionChecker {
         }
 
         // 5) 남아 있는 기존 가구: 원래 모습에서는 뺄 수 있는 개인 가구를 제외(이사 때 빠진다고 보고),
-        //    입주 상태에서는 내가 빼지 않고 남긴 가구까지 모두 넣는다
-        for obj in room.objects where CollisionChecker.blocks(obj, in: room)
+        //    입주 상태에서는 내가 빼지 않고 남긴 가구까지 모두 넣는다. 가구 목록이 없는 방 메시에서 찾은 가구 윗면(room.scanned)도
+        for obj in room.solids where CollisionChecker.blocks(obj, in: room)
                 && overlapsY(obj.position.y - obj.dimensions.height / 2, obj.position.y + obj.dimensions.height / 2) {
             let d = overlap(f, .obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions))
             if d > 0 { result.append(CollisionInfo(with: obj.objectId, type: "object", overlap: d)) }
@@ -119,7 +119,8 @@ enum CollisionChecker {
     /// 가구 바닥 넓이의 80 % 이상이 그 윗면 위에 있을 때 (AI 팀 요청 9, 12.03). clearance 면 그 위로 가구 높이만큼 다른 것이
     /// 없어야 한다 (얹기 · ↑↓: 선반 칸이 낮거나 위에 다른 가구가 있으면 안 됨). 중력(떨어질 곳 찾기)은 clearance 없이:
     /// 옆 물건에 조금 걸려도 받치던 윗면을 뚫고 떨어지지 않게 (걸림은 충돌로 보인다).
-    /// 윗면 후보: 방에 보이는 기존 가구(room.objects — 이사 때 빠질 개인 가구도 지금 보이면 받침)와 내가 배치한 다른 가구
+    /// 윗면 후보: 방에 보이는 기존 가구(room.objects — 이사 때 빠질 개인 가구도 지금 보이면 받침, 가구 목록이 없는 방 메시에서
+    /// 찾은 가구 윗면 room.scanned 도)와 내가 배치한 다른 가구
     /// (others, 높이는 othersY — 높이를 모르는 가구는 빼고). 천장은 보지 않는다 (부르는 쪽이 띄울 수 있는 높이로 거른다)
     static func supports(_ f: Rect2D, height: Double, room: Room,
                          others: [(id: String, rect: Rect2D)] = [],
@@ -127,7 +128,7 @@ enum CollisionChecker {
                          clearance: Bool = true) -> [Support] {
         guard f.area > 1e-9 else { return [] }
         var cands: [(id: String, rect: Rect2D, bottom: Double, top: Double)] = []
-        for obj in room.objects {
+        for obj in room.solids {
             let h = obj.dimensions.height / 2
             cands.append((id: obj.objectId, rect: Rect2D.obb(obj.position, yaw: obj.rotation.yaw, dims: obj.dimensions),
                           bottom: obj.position.y - h, top: obj.position.y + h))

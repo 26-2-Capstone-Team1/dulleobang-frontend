@@ -202,6 +202,11 @@ final class SpaceViewerModel: ObservableObject {
     private var restoreIds: Set<String>?
     /// 방 구조가 없는 매물: 뷰어가 방 메시에서 바닥 · 천장을 잡았는가 (그 전의 천장은 어림값이라 띄운 높이를 깎지 않는다)
     private var boundsAdopted = false
+    /// 가구 목록이 없는 장면: 뷰어가 방 메시에서 찾은 가구 윗면(.scanSurfaces)을 아직 안 알려 줬다. 그동안 그 윗면(scan-…)에 얹혀 있던
+    /// 가구는 떨어뜨리지 않는다 (장면을 다시 열면 윗면 id 가 다시 정해진다: 알려 오면 같은 높이의 윗면에 다시 얹거나 떨어뜨린다)
+    private var scanPending = false
+    /// 방 메시에서 찾은 가구 윗면의 이름 (고른 가구 카드 · 겹침 문구)
+    private static let scannedName = "기존 가구"
 
     init(listingId: String, state: RoomStateKind = .current, initialPlacements: [Placement]? = nil) {
         self.listingId = listingId
@@ -371,6 +376,7 @@ final class SpaceViewerModel: ObservableObject {
             }
             self.room = room
             names = Fmt.objectNames(objs)
+            scanPending = objs.isEmpty                  // 가구 목록이 없으면 뷰어가 방 메시에서 가구 윗면을 찾아 알려 준다 (.scanSurfaces)
             shots.reset()                               // 장면을 새로 여니 가구 사진도 새로 찍는다
             dimensionsText = Self.dimensionsText(space.roomDimensions, room)
             viewer.call("setWalkOptions", WalkOptions.current)
@@ -627,6 +633,17 @@ final class SpaceViewerModel: ObservableObject {
             if let v = ViewMode(rawValue: m), v != mode { mode = v }
         case .eye(let phase, let fraction): eyeTouch(fraction, phase: phase)
         case .furnitureLoaded: pushStates()
+        case .scanSurfaces(let list):
+            // 가구 목록이 없는 방 메시에서 뷰어가 찾은 가구 윗면: 내 가구를 얹을 받침이자 부딪히는 기존 가구 (사용자 12.04: 데모 방의
+            // 스캔된 침대 위에 얹을 수 없었고 내 가구가 그 침대를 뚫고 지나갔다). 장면 표로 걸러 온 화면의 장면 것이다
+            scanPending = false
+            guard var r = room else { return }
+            r.scanned = list.compactMap { $0.object(floorY: r.floorY) }
+            room = r
+            for o in r.scanned { names[o.objectId] = Self.scannedName }
+            linkScanSupports()                          // 높이만 가지고 되살아난 가구를 그 윗면에 다시 얹는다
+            settleOrphans()                             // 미뤄 둔 받침(다시 연 장면의 옛 윗면 id)을 같은 높이의 윗면으로 바꾸거나 떨어뜨린다
+            recheckAll()
         case .bounds(let lo, let hi):
             // 서버가 방 구조를 안 준 방: 뷰어가 방 메시 크기에서 잡은 범위로 바닥 · 천장 · 가구를 놓을 수 있는 범위를 정한다.
             // 이 이벤트는 화면에 떠 있는 장면의 것이고(앞 장면의 것은 ViewerController 가 표로 버린다) room 도 그 장면의 것이다.
@@ -670,13 +687,13 @@ final class SpaceViewerModel: ObservableObject {
         // (천장에 맞춰 깎지 않는다: 깎으면 받침 위가 아니게 되어 settleOrphans 가 바닥으로 떨어뜨린다. 천장을 넘는 것은 아래에서 띄운다)
         for i in placed.indices {
             guard let s = placed[i].supportedBy, !ids.contains(s),
-                  let o = r.objects.first(where: { $0.objectId == s }) else { continue }
+                  let o = r.object(s) else { continue }
             setElevation(i, o.position.y + o.dimensions.height / 2 - r.floorY, supportedBy: s, clampToCeiling: false)
         }
         // 3D 에 못 놓았지만 배치에 남은 가구(held) 중 기존 가구 위의 것도 새 바닥에서 다시 잰다 (위에 얹힌 가구도 같이)
         for f in held.map(\.furnitureId) where !ids.contains(f) {
             guard let k = held.firstIndex(where: { $0.furnitureId == f }), let s = held[k].supportedBy, !ids.contains(s),
-                  let o = r.objects.first(where: { $0.objectId == s }) else { continue }
+                  let o = r.object(s) else { continue }
             setHeldElevation(k, o.position.y + o.dimensions.height / 2 - r.floorY, supportedBy: s)
         }
         // 띄운 가구 · 바닥 가구(받침 없음)는 위에 얹힌 것까지 천장 아래로 함께 내린다
@@ -796,7 +813,7 @@ final class SpaceViewerModel: ObservableObject {
             // 구조 없는 방에서 이미 바닥을 잡았으면 기존 가구 받침은 그 윗면에서 다시 잰다 (저장 때와 바닥이 조금 다를 수 있다)
             var want = elevation
             if let s = supportedBy, elevation >= 0.005, let r = room, !r.hasGeometry, boundsAdopted,
-               let o = r.objects.first(where: { $0.objectId == s }) {
+               let o = r.object(s) {
                 want = o.position.y + o.dimensions.height / 2 - r.floorY
             } else if let s = supportedBy, elevation >= 0.005, let r = room,
                       let j = placed.firstIndex(where: { $0.id == s }) {
@@ -806,6 +823,7 @@ final class SpaceViewerModel: ObservableObject {
             let lift = supportedBy != nil && want >= 0.005 ? max(0, want) : clampElevation(want, dims: dims)
             let on = lift < 0.005 ? nil : supportedBy
             placed.append(PlacedItem(furniture: f, x: x, z: z, yaw: yaw, elevation: lift, supportedBy: on))
+            if on == nil { linkScanSupports() }         // 방 메시의 가구 윗면 높이에 떠 있으면 그 위에 얹힌 것 (높이만 가지고 되살린 가구)
             held.removeAll { $0.furnitureId == f.id }           // 3D 에 못 놓았던 가구를 다시 놓았다
             heldItems[f.id] = nil
             viewer.call("addFurniture", FurniturePayload(id: f.id, url: url, dims: dims, x: x, z: z, yaw: yaw,
@@ -903,12 +921,14 @@ final class SpaceViewerModel: ObservableObject {
         // 저장된 배치를 되살리는 중(가구가 하나씩 돌아오는 중)에 받침이 아직 안 돌아왔으면(되살릴 목록에 있고 아직 안 다룸) 그대로 둔다:
         // 끝날 때의 settleOrphans 가 본다 (안 그러면 먼저 돌아온 위 가구를 만지기만 해도 영영 떨어진다).
         // 이미 돌아왔다가 뺀 받침(restoreHandled)은 다시 오지 않으니 바로 떨어진다. 3D 에 못 놓았지만 배치에 남은 받침(held)
-        // 위의 것은 다른 가구 때문에 다시 볼 때만 그대로 둔다 (그 받침은 저장된 배치에 있다. 그 가구 자체를 옮기면 떨어진다)
+        // 위의 것은 다른 가구 때문에 다시 볼 때만 그대로 둔다 (그 받침은 저장된 배치에 있다. 그 가구 자체를 옮기면 떨어진다).
+        // 방 메시에서 찾은 가구 윗면(scan-…) 위의 것은 다시 연 장면의 뷰어가 윗면을 알려 줄 때까지(scanPending) 그대로 둔다
         if let s = placed[i].supportedBy, !placed.contains(where: { $0.id == s }),
-           !(room?.objects.contains { $0.objectId == s } ?? false),
+           room?.object(s) == nil,
            (restorePending && (restoreIds?.contains(s) ?? false) && !restoreHandled.contains(s))
             || (pendingCarry?.contains { $0.id == s } ?? false)
-            || (!moved && held.contains(where: { $0.furnitureId == s })) {
+            || (!moved && held.contains(where: { $0.furnitureId == s }))
+            || (scanPending && ScanSurface.isScan(s)) {
             // 사용자가 옮겼는데 받침이 아직 안 돌아와 미룬다: 끝날 때의 settleOrphans 가 옮긴 것으로 본다
             // (그 받침이 결국 held 로 남아도 떨어진다)
             if moved { movedWhileDeferred.insert(placed[i].id) }
@@ -977,6 +997,18 @@ final class SpaceViewerModel: ObservableObject {
         settleHeld()
     }
 
+    /// 받침 없이 떠 있는 가구가 방 메시에서 찾은 가구 윗면 바로 위(1 cm 안, 바닥 넓이 80 % 이상)에 있으면 그 위에 얹힌 것으로 적는다.
+    /// 그 윗면의 id 는 장면을 열 때마다 새로 정해져 저장하지 않으므로(ScanSurface.storable), 되살린 가구는 높이만 가지고 돌아와 여기서 다시 얹힌다
+    private func linkScanSupports() {
+        guard let room, !room.scanned.isEmpty else { return }
+        for i in placed.indices where placed[i].supportedBy == nil && placed[i].elevation >= 0.005 {
+            if let on = stackLevels(i, clearance: false, ceiling: false)
+                .first(where: { ScanSurface.isScan($0.id) && abs($0.elevation - placed[i].elevation) < 0.01 }) {
+                placed[i].supportedBy = on.id
+            }
+        }
+    }
+
     /// 3D 에 못 놓았지만 배치에 남은 가구(held)도 받침을 본다: 받침이 없어졌거나(지워져 되살리지 않은 가구 · 빼 본 기존 가구 ·
     /// 입주 상태로 없어진 기존 가구) 그 높이에 없으면 떨어진다 (저장 때 공중에 뜬 채 받침 id 를 달고 들어가지 않게).
     /// held 위의 held 는 그대로 둔다 (둘 다 3D 에 없다). 낮은 것부터. settleOrphans 끝에서 (같은 때에만) 부른다
@@ -990,7 +1022,7 @@ final class SpaceViewerModel: ObservableObject {
                 // 치수를 모른다: 받침 윗면이 그 높이에 있으면 그대로 (자리는 받침과 같이 옮겨 왔다: carryStack)
                 let e = max(0, held[k].position.y - baseFloorY)
                 let top: Double? = placed.first(where: { $0.id == s }).map { $0.yRange(floorY: room.floorY).upperBound - room.floorY }
-                    ?? room.objects.first(where: { $0.objectId == s }).map { $0.position.y + $0.dimensions.height / 2 - room.floorY }
+                    ?? room.object(s).map { $0.position.y + $0.dimensions.height / 2 - room.floorY }
                 if let top, abs(top - e) < 0.01 { continue }
             }
             dropHeld(k)                     // 치수를 알면 그 높이(1 cm 안)의 윗면을 다시 찾는다: 있으면 그대로 그 위
@@ -1177,8 +1209,13 @@ final class SpaceViewerModel: ObservableObject {
             toast = "가구를 다시 놓는 중입니다. 다 놓은 뒤에 저장해 주세요"
             return
         }
-        // 3D 에 못 놓았지만 배치에 남은 가구(held)도 그대로 넣는다
-        let list = placed.map { placement($0) } + held.filter { h in !placed.contains { $0.id == h.furnitureId } }
+        // 3D 에 못 놓았지만 배치에 남은 가구(held)도 그대로 넣는다. 방 메시에서 찾은 가구 윗면 받침은 id 를 빼고 높이만 저장한다
+        let list = (placed.map { placement($0) } + held.filter { h in !placed.contains { $0.id == h.furnitureId } })
+            .map { p -> Placement in
+                var q = p
+                q.supportedBy = ScanSurface.storable(p.supportedBy)
+                return q
+            }
         do {
             _ = try await ListingAPI.savePlacements(listingId, list, overwrite: overwrite)
             toast = "배치를 저장했습니다"
@@ -1306,6 +1343,7 @@ final class SpaceViewerModel: ObservableObject {
             if var r = room {
                 let hidden = Set(previewRemovedIds ?? removedIds)
                 r.objects = space.objects.filter { !hidden.contains($0.objectId) }
+                if !space.objects.isEmpty { r.scanned = [] }    // 가구 목록이 생겼으면 그것으로 (같은 가구를 둘로 세지 않게)
                 room = r
                 settleOrphans()
                 recheckAll()
