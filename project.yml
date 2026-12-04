@@ -58,7 +58,10 @@ targets:
         CFBundleDisplayName: 둘러방
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:                  # 시작 화면: 흰 바탕 가운데 로고. 앱 안 LaunchView 가 같은 그림, 같은 자리로 이어받는다
+          UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
+          UIImageRespectsSafeAreaInsets: false
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIRequiredDeviceCapabilities: [arkit]

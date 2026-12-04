@@ -112,6 +112,7 @@ private struct HomeContent: View {
             if loadedKey != key { latest = [] }            // 다른 조건의 결과를 새 필터 밑에 남겨 두지 않는다
             await load()
             if loadError == nil { loadedKey = key }
+            LaunchGate.shared.markReady()                   // 앱을 켰을 때: 첫 목록이 오면 시작 화면을 걷는다
         }
         .sheet(isPresented: $showFilter) {
             FilterSheet(query: $filter).presentationDetents([.large])
