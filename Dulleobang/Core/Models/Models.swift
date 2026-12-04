@@ -169,6 +169,15 @@ struct Listing: Codable, Identifiable, Hashable {
     var space3DInfo: Space3DInfo? = nil
 
     var isSpaceReady: Bool { space3DInfo?.status == "COMPLETED" }
+    /// 3D 를 만드는 중 (대기 포함). 실서버는 space3DInfo.status 를 NONE, COMPLETED 로만 주고, 만드는 동안에는 jobId(서버의 activeJobId,
+    /// 작업이 끝나거나 실패, 취소되면 서버가 지운다)를 붙인다. 데모 서버는 QUEUED, RUNNING 으로 준다 (12.04)
+    var isSpaceGenerating: Bool {
+        switch space3DInfo?.status ?? "NONE" {
+        case "QUEUED", "RUNNING": return true
+        case "NONE": return space3DInfo?.jobId != nil
+        default: return false
+        }
+    }
     var coverUri: String? { thumbnailUri ?? imageUris?.first }
     var photoUris: [String] {
         if let imgs = imageUris, !imgs.isEmpty { return imgs }

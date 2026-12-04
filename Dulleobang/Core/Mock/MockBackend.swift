@@ -330,7 +330,7 @@ actor MockBackend {
         switch job.kind {
         case "SPACE":
             if let li = listingIndex(job.targetId) {
-                db.listings[li].listing.space3DInfo = Space3DInfo(status: "COMPLETED", jobId: job.jobId)
+                db.listings[li].listing.space3DInfo = Space3DInfo(status: "COMPLETED", jobId: nil)   // 실서버처럼 끝나면 jobId(activeJobId)를 지운다
             }
         case "ROOM_STATE":
             // 만드는 동안 지웠으면 되살리지 않는다

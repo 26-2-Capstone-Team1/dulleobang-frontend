@@ -225,6 +225,8 @@ struct ChatRoomView: View {
                                 Label("3D 보기", systemImage: "cube.fill")
                             }
                             .buttonStyle(.dbPill(filled: true))
+                        } else if let full = listing, full.isSpaceGenerating {
+                            StatusLabel(text: "3D 생성 중", icon: "hourglass", color: DB.warning)
                         }
                         if let id = l.listingId {
                             Button("매물 보기") { navigate(.listing(id)) }

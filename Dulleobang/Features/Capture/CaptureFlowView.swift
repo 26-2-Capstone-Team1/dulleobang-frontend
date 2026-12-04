@@ -2,13 +2,27 @@ import AVFoundation
 import SwiftUI
 
 /// 전체 화면 촬영 UI. 방(중개사) / 가구(임차인) / 오프라인(zip 만들기) / 매물 등록용(촬영본만 돌려줌) 공용.
+/// 화면 짜임과 흐름은 Polycam 의 공간 촬영을 따른다 (12.04, 사용자가 보낸 화면 녹화). 위아래 검은 띠 사이에 카메라를 사진 비율(3:4)
+/// 그대로 두어 화면에 보이는 것이 저장되는 사진과 같다. 카메라 위 왼쪽은 넓이(또는 사진 수), 오른쪽은 경고 아이콘 하나, 가운데 위는
+/// 짧은 알림, 오른쪽 가운데는 손전등, 아래쪽은 지금 할 일 한두 줄이다. 아래 띠 가운데는 시작, 일시정지 버튼이고 오른쪽은 완료 버튼
+/// (사진이 끝낼 만큼 모이면 켜진다). 끝내면 카메라 화면을 흐리게 하고 '저장 중' 알림을 띄운다
 struct CaptureFlowView: View {
     @StateObject private var model: CaptureFlowModel
     private let onFinish: () -> Void
     private let onCaptured: ((CapturedSpace) -> Void)?
     @State private var confirmCancelJob = false
+    @State private var confirmClose = false
+    @State private var showTips = false
+    @State private var showFurnitureList = false
+    @AppStorage("capture.tipsSeen.room") private var roomTipsSeen = false
+    @AppStorage("capture.tipsSeen.furniture") private var furnitureTipsSeen = false
+    @AppStorage("capture.mapHidden") private var mapHidden = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 위 띠(촬영 팁, 닫기) 높이와 아래 띠의 가장 작은 높이. 카메라는 그 사이에 3:4 로 두고, 화면이 작으면 아래 띠를 지키며 위아래를 조금 자른다
+    private static let topBarHeight: CGFloat = 64
+    private static let bottomBarMin: CGFloat = 128
 
     init(target: CaptureFlowModel.Target, onFinish: @escaping () -> Void = {},
          onCaptured: ((CapturedSpace) -> Void)? = nil) {
@@ -19,32 +33,29 @@ struct CaptureFlowView: View {
 
     var body: some View {
         ZStack {
-            camera.ignoresSafeArea()
-
-            if case .wideShot(let step) = model.phase {               // 촬영을 마친 뒤 0.5× 광각 사진 (RoomPlan 화면 위에 덮음)
-                WideShotScreen(step: step, session: model.wideCamera.session, busy: model.wideBusy,
-                               onShoot: { model.shootWide() }, onSkip: { model.skipWide() },
-                               onSkipAll: { model.skipAllWide() })
-            }
-
-            VStack(spacing: DB.Space.m) {
-                topBar
-                if model.phase == .recording, !model.stats.furniture.isEmpty {
-                    FurnitureChecklist(chips: model.stats.furniture)
-                }
-                if model.phase == .recording, let map = model.stats.coverageMap {      // 덜 찍힌 곳 미니맵 (오른쪽 위)
-                    HStack {
-                        Spacer()
-                        CoverageMiniMap(map: map, share: model.stats.surfaceCoverage)
+            Color.black.ignoresSafeArea()
+            GeometryReader { geo in
+                let width = geo.size.width
+                let height = min(width * 4 / 3, max(geo.size.height - Self.topBarHeight - Self.bottomBarMin, width))
+                VStack(spacing: 0) {
+                    topBar
+                        .frame(height: Self.topBarHeight)
+                    ZStack {
+                        camera
+                        if case .wideShot = model.phase {                  // 촬영을 마친 뒤 0.5× 광각 사진 (카메라 화면 위에 덮음)
+                            UltraWidePreview(session: model.wideCamera.session)
+                        }
+                        viewportOverlay
                     }
+                    .frame(width: width, height: height)
+                    .clipped()
+                    bottomBar
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                Spacer()
-                if model.phase == .ready || model.phase == .recording { controls }
             }
-            .padding()
             .alert(model.stopWarning?.title ?? "",
                    isPresented: Binding(get: { model.stopWarning != nil }, set: { if !$0 { model.stopWarning = nil } })) {
-                Button("더 찍기", role: .cancel) {}
+                Button("더 찍기", role: .cancel) { if model.paused { model.resume() } }
                 if model.stopWarning?.offersWide == true {
                     Button("끝내고 0.5× 광각으로 찍기") { model.stop(force: true, wide: true) }
                 }
@@ -55,8 +66,12 @@ struct CaptureFlowView: View {
 
             if let card = statusCard { card }
         }
+        .environment(\.colorScheme, .dark)                                 // 검은 띠 위의 글자와 경고 색은 어두운 화면 값으로
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
+        .task { await showTipsFirstTime() }
+        .task(id: model.flash?.id) { await expireFlash() }
+        .sheet(isPresented: $showTips) { CaptureTipsSheet(kind: model.kind, roomPlan: model.useRoomPlan) }
         .statusBarHidden()
         .confirmationDialog("대기 중인 작업을 취소할까요?", isPresented: $confirmCancelJob, titleVisibility: .visible) {
             Button("작업 취소", role: .destructive) { Task { await model.cancelJob() } }
@@ -69,16 +84,13 @@ struct CaptureFlowView: View {
         }
     }
 
-    @ViewBuilder private var camera: some View {
-        if model.useRoomPlan {
-            RoomPlanCaptureView(session: model.session, controller: model.roomPlan)
-        } else {
-            ARCameraView(session: model.session)
-        }
+    /// 카메라 화면. RoomPlan 방 촬영이면 촬영 중에 아직 안 찍힌 곳을 파랗게 덮고 찍힌 면은 흰 그물, 찾은 벽과 가구는 흰 선으로 보인다
+    private var camera: some View {
+        ARCameraView(session: model.session, roomPlan: model.useRoomPlan ? model.roomPlan : nil,
+                     covering: model.showsScanCover)
     }
 
     private var title: String {
-        if case .wideShot = model.phase { return "0.5× 광각 사진" }
         switch model.target {
         case .listing: return model.useRoomPlan ? "방 촬영 (RoomPlan)" : "방 촬영"
         case .furniture: return "가구 촬영"
@@ -87,103 +99,398 @@ struct CaptureFlowView: View {
         }
     }
 
+    // MARK: 위 띠 (시작 전 '촬영 팁', 닫기)
+
     private var topBar: some View {
-        HStack {
-            Button { close() } label: {
-                Image(systemName: "xmark").font(.headline).padding(DB.Space.m).background(.ultraThinMaterial, in: Circle())
-            }
-            Spacer()
-            Text(title).font(.subheadline.weight(.semibold))
-                .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s).background(.ultraThinMaterial, in: Capsule())
-            Spacer()
-            if model.phase == .recording, model.stats.torchAvailable {     // 손전등 (어두우면 앱이 켬 · 눌러서 켜고 끔)
-                Button { model.toggleTorch() } label: {
-                    Image(systemName: model.stats.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                        .font(.headline)
-                        .foregroundStyle(model.stats.torchOn ? DB.warning : Color.primary)
-                        .frame(width: DB.minTap, height: DB.minTap)
-                        .background(.ultraThinMaterial, in: Circle())
+        HStack(spacing: DB.Space.m) {
+            if model.phase == .ready {
+                Button { showTips = true } label: {
+                    Label("촬영 팁", systemImage: "lightbulb")
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, DB.Space.l)
+                        .frame(minHeight: DB.minTap)
+                        .overlay(Capsule().stroke(DB.nightSub, lineWidth: 1))
+                        .contentShape(Capsule())
                 }
-                .accessibilityLabel(model.stats.torchOn ? "손전등 끄기" : "손전등 켜기")
+            } else if case .wideShot(let step) = model.phase {
+                Text("0.5× 광각 사진 \(step.index + 1)/\(step.total)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.white)
+            }
+            Spacer(minLength: 0)
+            Button { requestClose() } label: {
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(width: DB.minTap, height: DB.minTap)
+                    .overlay(Circle().stroke(DB.nightSub, lineWidth: 1))
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("닫기")
+            .confirmationDialog("촬영을 그만둘까요?", isPresented: $confirmClose, titleVisibility: .visible) {
+                Button("그만두기", role: .destructive) { close() }
+                Button("계속 찍기", role: .cancel) {}
+            } message: {
+                Text("지금까지 찍은 사진은 지워져요")
+            }
+        }
+        .padding(.horizontal, DB.Space.l)
+    }
+
+    // MARK: 카메라 화면 위
+
+    @ViewBuilder private var viewportOverlay: some View {
+        switch model.phase {
+        case .ready, .recording:
+            liveOverlay
+        case .finishing(let msg):
+            ZStack(alignment: .top) {
+                Rectangle().fill(.ultraThinMaterial)                       // 저장하는 동안 카메라 화면을 흐리게
+                CaptureNote(text: msg, icon: "arrow.down.doc")
+                    .padding(.top, DB.Space.l)
+            }
+            .transition(.opacity)
+        case .review:
+            reviewOverlay
+        case .wideShot(let step):
+            VStack {
+                GuideBar(icon: "camera.aperture",
+                         title: step.alsoCount > 0 ? "\(step.label) (같은 모양 \(step.alsoCount)개도 이 사진으로)" : step.label,
+                         detail: "벽 쪽으로 최대한 물러나 \(Josa.eulReul(step.label)) 화면 가운데에 두고, 전체가 다 들어오게 찍어 주세요")
+                Spacer(minLength: 0)
+            }
+            .padding(DB.Space.m)
+        default:
+            EmptyView()
+        }
+    }
+
+    private var liveOverlay: some View {
+        let recording = model.phase == .recording
+        return ZStack {
+            VStack(alignment: .leading, spacing: DB.Space.s) {
+                HStack(spacing: DB.Space.s) {
+                    leadingChips
+                    Spacer(minLength: 0)
+                    if recording, !model.paused, let alert = model.stats.alert {
+                        WarningButton(alert: alert) { model.explain(alert) }
+                            .transition(.opacity)
+                    }
+                }
+                if recording, showFurnitureList, !model.stats.furniture.isEmpty {
+                    FurnitureChecklist(chips: model.stats.furniture, showsCount: false)
+                }
+                if let note = currentNote {
+                    CaptureNote(text: note.text, detail: note.detail, icon: note.icon)
+                        .frame(maxWidth: .infinity)
+                        .id(note.key)
+                        .transition(.opacity)
+                }
+                Spacer(minLength: 0)
+                if recording, !model.paused {
+                    HStack(alignment: .bottom, spacing: DB.Space.s) {
+                        guide.layoutPriority(1)
+                        Spacer(minLength: 0)
+                        miniMap
+                    }
+                }
+            }
+            .padding(DB.Space.m)
+            if recording, model.stats.torchAvailable {                     // 손전등: 오른쪽 가운데 (Polycam 과 같은 자리)
+                HStack {
+                    Spacer()
+                    torchButton
+                }
+                .padding(.trailing, DB.Space.m)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: currentNote)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.stats.alert)
+    }
+
+    /// 끝내기 전 3D 미리보기 (카메라 자리, Polycam 의 처리 전 미리보기). 위에는 넓이와 안내, 아래에는 찍은 양과 색 설명
+    private var reviewOverlay: some View {
+        ZStack {
+            DB.night
+            if let content = model.preview {
+                if content.isEmpty {
+                    Text("보여 줄 3D 가 아직 없어요")
+                        .font(.subheadline)
+                        .foregroundStyle(DB.nightSub)
+                } else {
+                    ScanPreviewView(content: content)
+                }
             } else {
-                Color.clear.frame(width: DB.minTap, height: DB.minTap)
+                ProgressView()
+                    .tint(.white)
+                    .accessibilityLabel("3D 미리보기를 만드는 중")
+            }
+            VStack(alignment: .leading, spacing: DB.Space.s) {
+                HStack(spacing: DB.Space.s) {
+                    leadingChips
+                    Spacer(minLength: 0)
+                }
+                CaptureNote(text: model.kind == .room ? "찍은 곳을 확인해 주세요" : "돈 길을 확인해 주세요",
+                            detail: "빈 곳이 있으면 '더 찍기'로 멈춘 자리에서 이어 찍어요", icon: "cube.transparent")
+                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+                GuideBar(icon: nil, title: reviewSummary, detail: reviewLegend)
+            }
+            .padding(DB.Space.m)
+        }
+        .transition(.opacity)
+    }
+
+    /// 미리보기 아래 한 줄: 사진 수와 바닥, 천장, 전체 %
+    private var reviewSummary: String {
+        var parts = ["사진 " + Self.keptText(model.stats.kept, kind: model.kind)]
+        if let floor = model.stats.floorCoverage { parts.append("바닥 \(Self.percent(floor))%") }
+        if let ceiling = model.stats.ceilingCoverage { parts.append("천장 \(Self.percent(ceiling))%") }
+        if let surface = model.stats.surfaceCoverage { parts.append("전체 \(Self.percent(surface))%") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// 미리보기 색 설명
+    private var reviewLegend: String {
+        let hasMesh = !(model.preview?.meshes.isEmpty ?? true)
+        return (hasMesh ? "회색은 LiDAR 로 본 면, 흰 선은 찾은 벽과 가구, 초록 선은 사진을 찍은 자리예요. " : "초록 선은 사진을 찍은 자리예요. ")
+            + "손가락으로 밀면 돌아가요"
+    }
+
+    /// 왼쪽 위 흰 표시: 시작 전에는 촬영 종류, 촬영 중에는 넓이(RoomPlan) 또는 사진 수. 가구를 찾았으면 '가구 2/5' (누르면 목록)
+    private var leadingChips: some View {
+        HStack(spacing: DB.Space.s) {
+            if model.phase == .ready {
+                CameraChip(icon: model.kind == .room ? "cube.transparent" : "sofa", text: title)
+            } else if model.useRoomPlan {
+                let area = model.areaM2.flatMap { Self.areaText($0) }
+                CameraChip(icon: "ruler", text: area ?? "넓이 재는 중")
+                    .accessibilityLabel(area.map { "방 넓이 \($0)" } ?? "방 넓이 재는 중")
+            } else {
+                CameraChip(icon: "photo.stack", text: "사진 " + Self.keptText(model.stats.kept, kind: model.kind))
+            }
+            if model.phase == .recording, !model.stats.furniture.isEmpty {
+                furnitureChip
             }
         }
     }
 
-    private var controls: some View {
-        VStack(spacing: DB.Space.m) {
-            if model.phase == .recording, let alert = model.stats.alert {
-                CaptureAlertBanner(alert: alert)
-                    .id(alert)                                            // 종류가 바뀌면 다시 나타나는 애니메이션
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            } else if model.phase == .recording, let tip = model.stats.furnitureTip {
-                FurnitureTipBanner(tip: tip)                              // 경고가 없을 때만: 아직 전체 사진이 없는 가구
-                    .id(tip.objectId)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
-
-            if model.phase == .ready { PreScanChecklist(kind: model.kind) }   // 촬영 전 확인 (시작 전 화면만)
-            if model.phase == .recording, let gap = model.stats.coverageGap {
-                CoverageGapBanner(info: gap)                                 // 덜 찍힌 곳: 화살표 + 한 줄 (미니맵의 주황색 동그라미 쪽)
-            } else if let text = model.phase == .ready ? readyHint : model.stats.hint {
-                Text(text)
-                    .font(.callout).multilineTextAlignment(.center)
-                    .padding(DB.Space.m).frame(maxWidth: .infinity)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-            }
-
-            if model.phase == .recording {
-                HStack(spacing: DB.Space.l) {
-                    Label(Self.keptText(model.stats.kept, kind: model.kind), systemImage: "photo.stack")
-                    Label(String(format: "%.1f m", model.stats.spanM), systemImage: "figure.walk")
-                        .accessibilityLabel("이동 범위 \(String(format: "%.1f", model.stats.spanM)) 미터")
-                    if let floor = model.stats.floorCoverage {
-                        Label("바닥 \(Int((floor * 100).rounded()))%", systemImage: "square.bottomhalf.filled")
-                            .foregroundStyle(floor < CaptureCoach.Config().floorAlertBelow ? DB.warning : Color.primary)
-                            .accessibilityLabel("걸어온 길 중 바닥을 찍은 곳 \(Int((floor * 100).rounded()))퍼센트")
-                    } else {
-                        Label(model.stats.hasDepth ? "깊이 있음" : "깊이 없음", systemImage: "sensor.tag.radiowaves.forward")
-                    }
-                    if let ceiling = model.stats.ceilingCoverage {            // 첫 바퀴를 마친 뒤부터 (LiDAR 기기만)
-                        Label("천장 \(Int((ceiling * 100).rounded()))%", systemImage: "square.tophalf.filled")
-                            .foregroundStyle(model.stats.ceilingLow ? DB.warning : Color.primary)
-                            .accessibilityLabel("걸어온 길 위의 천장을 찍은 곳 \(Int((ceiling * 100).rounded()))퍼센트")
-                    }
-                    if let surface = model.stats.surfaceCoverage {                // 벽 · 바닥 중 사진 3장 이상에 나온 곳 (RoomPlan)
-                        Label("전체 \(Int((surface * 100).rounded()))%", systemImage: "square.grid.3x3")
-                            .foregroundStyle(model.stats.surfaceLow ? DB.warning : Color.primary)
-                            .accessibilityLabel("벽과 바닥 중 사진 세 장 이상에 나온 곳 \(Int((surface * 100).rounded()))퍼센트")
-                    }
-                    Circle().fill(trackingColor).frame(width: 10, height: 10)
-                }
-                .font(.caption.monospacedDigit())
-                .lineLimit(1).minimumScaleFactor(0.75)                         // 항목이 늘어도 좁은 화면에서 줄바꿈 없이 줄어들게
-                .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s)
-                .background(.ultraThinMaterial, in: Capsule())
-            }
-
-            ZStack {
-                Circle().stroke(DB.nightFill, lineWidth: 6)
-                Circle().trim(from: 0, to: model.stats.coverage)
-                    .stroke(.green, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Button {
-                    model.phase == .ready ? model.start() : model.stop()
-                } label: {
-                    Group {
-                        if model.phase == .ready { Circle().fill(.red) }
-                        else { RoundedRectangle(cornerRadius: DB.Radius.s).fill(.red).padding(DB.Space.l) }
-                    }
-                    .frame(width: 62, height: 62)
-                }
-                .accessibilityLabel(model.phase == .ready ? "촬영 시작" : "촬영 종료")
-            }
-            .frame(width: 84, height: 84)
+    private var furnitureChip: some View {
+        let chips = model.stats.furniture
+        let done = chips.filter { $0.state != .pending }.count
+        return Button { showFurnitureList.toggle() } label: {
+            CameraChip(icon: done == chips.count ? "checkmark.circle.fill" : "sofa", text: "가구 \(done)/\(chips.count)")
+                .frame(minHeight: DB.minTap)
+                .contentShape(Rectangle())
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.stats.alert)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.stats.furnitureTip)
+        .buttonStyle(.plain)
+        .accessibilityLabel("가구 \(chips.count)개 중 \(done)개 전체 사진 있음")
+        .accessibilityHint(showFurnitureList ? "두 번 탭하면 가구 목록을 닫아요" : "두 번 탭하면 가구 목록을 보여 줘요")
     }
+
+    /// '약 12㎡ (3.6평)'. 1㎡ 보다 작으면 아직 잴 수 없다고 본다 (벽을 한두 개만 찾았을 때)
+    private static func areaText(_ sqm: Double) -> String? {
+        guard sqm >= 1 else { return nil }
+        return "약 " + String(format: "%.0f㎡", sqm) + " (" + Fmt.pyeong(sqm) + ")"
+    }
+
+    private struct NoteContent: Equatable {
+        let key: String
+        let icon: String?
+        let text: String
+        let detail: String?
+    }
+
+    /// 가운데 위 알림: 잠깐 뜨는 알림이 먼저, 그다음 일시정지, 시작 전 안내 (Polycam 의 'Slow down', 'capture paused', 'Tap record button once to begin' 자리)
+    private var currentNote: NoteContent? {
+        if let f = model.flash {
+            return NoteContent(key: f.id.uuidString, icon: f.icon, text: f.text, detail: f.detail)
+        }
+        if model.phase == .recording, model.paused {
+            return NoteContent(key: "paused", icon: "pause.fill", text: "촬영을 잠시 멈췄어요", detail: "가운데 버튼을 누르면 이어서 찍어요")
+        }
+        if model.phase == .ready, model.cameraStuck {
+            return NoteContent(key: "cameraStuck", icon: "exclamationmark.triangle", text: "카메라가 열리지 않아요",
+                               detail: "화면을 닫았다가 다시 열어 주세요")
+        }
+        if model.phase == .ready, !model.cameraReady {
+            return NoteContent(key: "camera", icon: "camera", text: "카메라를 여는 중이에요", detail: nil)
+        }
+        if model.phase == .ready {
+            return NoteContent(key: "ready", icon: nil, text: "아래 버튼을 한 번 누르면 촬영을 시작해요", detail: nil)
+        }
+        return nil
+    }
+
+    /// 아래쪽 안내 한두 줄: 아직 전체 사진이 없는 가구(경고가 없을 때) > 덜 찍힌 곳(가야 할 쪽 화살표) > 그 밖의 안내
+    @ViewBuilder private var guide: some View {
+        if model.stats.alert == nil, let tip = model.stats.furnitureTip {
+            GuideBar(icon: tip.icon, title: tip.title, detail: tip.detail)
+                .id(tip.objectId)
+        } else if let gap = model.stats.coverageGap {
+            GuideBar(icon: gap.near ? "arrow.down.to.line" : "arrow.up", rotation: gap.near ? 0 : gap.bearingDeg,
+                     title: gap.title, detail: gap.detail)
+        } else if !model.stats.hint.isEmpty {
+            GuideBar(icon: nil, title: model.stats.hint, detail: nil)
+        }
+    }
+
+    /// 덜 찍힌 곳 미니맵 (오른쪽 아래). 누르면 접혀서 지도 버튼만 남는다 (다음 촬영에도 그대로)
+    @ViewBuilder private var miniMap: some View {
+        if let map = model.stats.coverageMap {
+            if mapHidden {
+                Button { mapHidden = false } label: {
+                    Image(systemName: "map")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(width: DB.minTap, height: DB.minTap)
+                        .background(DB.scrim, in: Circle())
+                }
+                .accessibilityLabel("촬영 지도 보기")
+            } else {
+                Button { mapHidden = true } label: {
+                    CoverageMiniMap(map: map, share: model.stats.surfaceCoverage)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("두 번 탭하면 지도를 접어요")
+            }
+        }
+    }
+
+    /// 손전등 (어두우면 앱이 켬, 눌러서 켜고 끔)
+    private var torchButton: some View {
+        Button { model.toggleTorch() } label: {
+            Image(systemName: model.stats.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                .font(.headline)
+                .foregroundStyle(model.stats.torchOn ? DB.warning : Color.white)
+                .frame(width: DB.minTap, height: DB.minTap)
+                .background(DB.scrim, in: Circle())
+        }
+        .accessibilityLabel(model.stats.torchOn ? "손전등 끄기" : "손전등 켜기")
+    }
+
+    // MARK: 아래 띠 (진행 숫자, 시작과 일시정지, 완료)
+
+    @ViewBuilder private var bottomBar: some View {
+        switch model.phase {
+        case .ready, .recording, .finishing:
+            HStack(spacing: DB.Space.m) {
+                statsColumn
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                RecordButton(mode: recordMode, progress: model.phase == .ready ? 0 : model.stats.coverage) {
+                    if model.phase == .ready { model.start() } else { model.togglePause() }
+                }
+                .disabled(model.phase == .ready && !model.cameraReady)          // 카메라가 들어오기 전에는 시작하지 않는다
+                .opacity(model.phase == .ready && !model.cameraReady ? 0.4 : 1)
+                DoneButton(active: model.phase == .recording, ready: model.canFinish || isFinishing) { model.stop() }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.horizontal, DB.Space.l)
+            .padding(.top, DB.Space.xl)
+        case .review:
+            reviewBar
+        case .wideShot:
+            HStack(spacing: DB.Space.m) {
+                Button { model.skipAllWide() } label: {
+                    Text("모두 건너뛰기").foregroundStyle(.white).frame(minHeight: DB.minTap)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                RecordButton(mode: .shutter, busy: model.wideBusy) { model.shootWide() }
+                Button { model.skipWide() } label: {
+                    Text("건너뛰기").foregroundStyle(.white).frame(minHeight: DB.minTap)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, DB.Space.l)
+            .padding(.top, DB.Space.xl)
+        default:
+            EmptyView()
+        }
+    }
+
+    /// 미리보기 아래 띠: 왼쪽 '더 찍기', 오른쪽 '올리기' (Polycam 의 Extend, Process 자리)
+    private var reviewBar: some View {
+        HStack(spacing: DB.Space.m) {
+            Button { model.continueCapture() } label: {
+                Label("더 찍기", systemImage: "plus")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, DB.Space.xl)
+                    .frame(minHeight: DB.minTap)
+                    .overlay(Capsule().stroke(DB.nightSub, lineWidth: 1))
+                    .contentShape(Capsule())
+            }
+            .accessibilityHint("멈춘 자리에서 이어서 찍어요")
+            Spacer(minLength: 0)
+            Button { model.confirmFinish() } label: {
+                Label(finishTitle, systemImage: "checkmark")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, DB.Space.xl)
+                    .frame(minHeight: DB.minTap)
+                    .background(DB.accent, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .accessibilityHint("촬영을 끝내고 파일을 정리해요")
+        }
+        .padding(.horizontal, DB.Space.l)
+        .padding(.top, DB.Space.xl)
+    }
+
+    /// 미리보기에서 끝내는 버튼 이름: 바로 올리는 촬영은 '올리기', 매물 등록 중이거나 오프라인 촬영은 '끝내기'
+    private var finishTitle: String {
+        switch model.target {
+        case .listing, .furniture: return "올리기"
+        case .deferred, .localOnly: return "끝내기"
+        }
+    }
+
+    private var recordMode: RecordButton.Mode {
+        switch model.phase {
+        case .ready: return .record
+        case .recording: return model.paused ? .resume : .pause
+        default: return .saving
+        }
+    }
+
+    private var isFinishing: Bool {
+        if case .finishing = model.phase { return true }
+        return false
+    }
+
+    /// 왼쪽 아래 진행 숫자 (촬영 중): 사진 수(넓이를 보여 줄 때), 바닥, 천장, 전체. 기준보다 낮으면 주황
+    @ViewBuilder private var statsColumn: some View {
+        if model.phase == .recording {
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                if model.useRoomPlan {
+                    Text("사진 " + Self.keptText(model.stats.kept, kind: model.kind))
+                }
+                if let floor = model.stats.floorCoverage {
+                    Text("바닥 \(Self.percent(floor))%")
+                        .foregroundStyle(floor < CaptureCoach.Config().floorAlertBelow ? DB.warning : DB.nightSub)
+                        .accessibilityLabel("걸어온 길 중 바닥을 찍은 곳 \(Self.percent(floor))퍼센트")
+                }
+                if let ceiling = model.stats.ceilingCoverage {                 // 첫 바퀴를 마친 뒤부터 (LiDAR 기기만)
+                    Text("천장 \(Self.percent(ceiling))%")
+                        .foregroundStyle(model.stats.ceilingLow ? DB.warning : DB.nightSub)
+                        .accessibilityLabel("걸어온 길 위의 천장을 찍은 곳 \(Self.percent(ceiling))퍼센트")
+                }
+                if let surface = model.stats.surfaceCoverage {                  // 벽, 바닥 중 사진 3장 이상에 나온 곳 (RoomPlan)
+                    Text("전체 \(Self.percent(surface))%")
+                        .foregroundStyle(model.stats.surfaceLow ? DB.warning : DB.nightSub)
+                        .accessibilityLabel("벽과 바닥 중 사진 세 장 이상에 나온 곳 \(Self.percent(surface))퍼센트")
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(DB.nightSub)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+    }
+
+    private static func percent(_ v: Double) -> Int { Int((v * 100).rounded()) }
 
     /// 촬영 중 사진 수. 가구는 서버 한도(300장)를 넘으면 '312장 중 300장'. 끝낼 때 고르게 솎아 300장만 보낸다
     nonisolated static func keptText(_ kept: Int, kind: CaptureKind) -> String {
@@ -191,33 +498,35 @@ struct CaptureFlowView: View {
         return kind == .furniture && kept > cap ? "\(kept)장 중 \(cap)장" : "\(kept)장"
     }
 
-    /// 시작 전 화면의 한 줄. 위 '촬영 전 확인' 과 같은 말은 적지 않는다 (가구 촬영은 그래서 없다, 11.22)
-    private var readyHint: String? {
-        switch model.kind {
-        case .room:
-            return model.useRoomPlan
-                ? "가구는 하나씩 전체가 한 화면에 들어오게도 찍어 주세요 (다 찍은 가구는 위 목록에 체크 표시가 생겨요)"
-                : "창문, 문, 구석이 모두 보이게 찍어 주세요"
-        case .furniture:
-            return nil
-        }
+    // MARK: 동작
+
+    /// 촬영 중에 닫으면 찍은 사진이 지워지므로 한 번 묻는다
+    private func requestClose() {
+        if model.phase == .recording || model.isReviewing, model.stats.kept > 0 { confirmClose = true } else { close() }
     }
 
-    private var trackingColor: Color {
-        switch model.stats.tracking {
-        case .normal: return DB.success
-        case .limited: return DB.warning
-        case .none: return DB.danger
-        }
+    /// 처음 촬영할 때 한 번은 촬영 팁을 저절로 띄운다 (방, 가구 따로). 그 뒤로는 위 왼쪽 '촬영 팁'
+    private func showTipsFirstTime() async {
+        let seen = model.kind == .room ? roomTipsSeen : furnitureTipsSeen
+        guard !seen else { return }
+        try? await Task.sleep(for: .milliseconds(600))                    // 전체 화면이 다 올라온 뒤에
+        guard model.phase == .ready else { return }
+        if model.kind == .room { roomTipsSeen = true } else { furnitureTipsSeen = true }
+        showTips = true
+    }
+
+    /// 잠깐 뜨는 알림은 정해진 시간 뒤에 지운다 (그 사이 새 알림이 오면 새 알림의 시간으로)
+    private func expireFlash() async {
+        guard let flash = model.flash else { return }
+        try? await Task.sleep(for: .seconds(flash.seconds))
+        if model.flash?.id == flash.id { model.flash = nil }
     }
 
     private var statusCard: AnyView? {
         let content: AnyView
         switch model.phase {
-        case .ready, .recording, .wideShot:
+        case .ready, .recording, .review, .wideShot, .finishing:   // 저장 중은 카메라 화면을 흐리게 하고 위에 알림 (viewportOverlay)
             return nil
-        case .finishing(let msg):
-            content = AnyView(VStack(spacing: DB.Space.m) { ProgressView(); Text(msg) })
         case .uploading(let p):
             content = AnyView(VStack(spacing: DB.Space.m) {
                 Text("업로드 중")
@@ -314,44 +623,249 @@ struct CaptureFlowView: View {
     }
 }
 
-/// 촬영 중 경고 띠. 빨강 = 지금 찍히는 사진이 망가지는 중(흔들림 · 추적 끊김), 주황 = 결과가 나빠지는 촬영 습관
-private struct CaptureAlertBanner: View {
-    let alert: CaptureAlert
+// MARK: - 촬영 화면 조각 (Polycam 의 공간 촬영 화면을 따름, 12.04)
+
+/// 카메라 화면 왼쪽 위 흰 표시 (Polycam 의 'est 12 m²' 자리)
+private struct CameraChip: View {
+    let icon: String
+    let text: String
 
     var body: some View {
-        HStack(spacing: DB.Space.m) {
-            Image(systemName: alert.icon)
-                .font(.title2.weight(.semibold))
-                .frame(width: 32)
+        Label(text, systemImage: icon)
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(DB.ink)
+            .lineLimit(1)
+            .padding(.horizontal, DB.Space.m)
+            .frame(minHeight: 36)
+            .background(DB.cameraNote, in: Capsule())
+            .dbShadow(.pin)
+    }
+}
+
+/// 카메라 화면 가운데 위 짧은 알림 (Polycam 의 'Slow down', 'capture paused', 'Saving data' 자리). 흰 바탕에 검은 글자
+private struct CaptureNote: View {
+    let text: String
+    var detail: String? = nil
+    var icon: String? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DB.Space.s) {
+            if let icon { Image(systemName: icon) }
             VStack(alignment: .leading, spacing: DB.Space.xxs) {
-                Text(alert.title).font(.headline)
-                Text(alert.detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                Text(text)
+                if let detail { Text(detail).font(.caption).foregroundStyle(DB.sub) }
             }
-            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .foregroundStyle(DB.ink)
+        .padding(.horizontal, DB.Space.m)
+        .padding(.vertical, DB.Space.s)
+        .background(DB.cameraNote, in: RoundedRectangle(cornerRadius: DB.Radius.s))
+        .dbShadow(.card)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 오른쪽 위 경고 아이콘 하나 (Polycam 처럼). 빨강 = 지금 찍히는 사진이 망가지는 중(흔들림, 추적 끊김), 주황 = 결과가 나빠지는 촬영 습관.
+/// 새 경고가 뜨면 가운데 위 알림으로 한 번 알려 주고, 아이콘을 누르면 고치는 방법을 다시 띄운다
+private struct WarningButton: View {
+    let alert: CaptureAlert
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(width: DB.minTap, height: DB.minTap)
+                .background(alert.isSevere ? DB.dangerFill : DB.warningFill, in: Circle())
+        }
+        .dbShadow(.pin)
+        .accessibilityLabel("경고, \(alert.title)")
+        .accessibilityHint("두 번 탭하면 고치는 방법을 다시 보여 줘요")
+    }
+}
+
+/// 카메라 화면 아래쪽 안내 (지금 할 일 한두 줄): 아직 전체 사진이 없는 가구, 덜 찍힌 곳(가야 할 쪽 화살표), 광각 사진, 그 밖의 안내
+private struct GuideBar: View {
+    let icon: String?
+    var rotation: Double = 0
+    let title: String
+    let detail: String?
+
+    var body: some View {
+        HStack(spacing: DB.Space.s) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.headline)
+                    .rotationEffect(.degrees(rotation))
+                    .frame(width: DB.Space.xxl)
+            }
+            VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                Text(title).font(.subheadline)
+                if let detail { Text(detail).font(.caption).foregroundStyle(DB.nightSub) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(.white)
-        .padding(DB.Space.l)
-        .frame(maxWidth: .infinity)
-        .background(alert.isSevere ? DB.dangerFill : DB.warningFill, in: RoundedRectangle(cornerRadius: DB.Radius.l))
-        .dbShadow(.card)
+        .padding(DB.Space.m)
+        .background(DB.scrim, in: RoundedRectangle(cornerRadius: DB.Radius.m))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// 아래 가운데 둥근 버튼 (Polycam 과 같은 모양): 시작 전 흰 원, 촬영 중 일시정지, 멈춘 동안 흰 원(이어서 찍기), 저장 중 도는 고리,
+/// 광각 사진 셔터. 바깥 흰 고리 위의 초록 = 촬영 진행 (방: 12방향 중 비춘 비율, 가구: 둘레와 내려다보기)
+private struct RecordButton: View {
+    enum Mode { case record, pause, resume, saving, shutter }
+    let mode: Mode
+    var progress: Double = 0
+    var busy = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle().stroke(Color.white, lineWidth: 4)
+                if progress > 0 {
+                    Circle().trim(from: 0, to: min(progress, 1))
+                        .stroke(Color.green, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                inner
+            }
+            .frame(width: 80, height: 80)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(mode == .saving || busy)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder private var inner: some View {
+        switch mode {
+        case .record, .resume, .shutter:
+            Circle().fill(busy ? DB.faint : Color.white).padding(DB.Space.s)
+        case .pause:
+            Image(systemName: "pause").font(.largeTitle).foregroundStyle(.white)
+        case .saving:
+            SavingRing().padding(DB.Space.l)
+        }
+    }
+
+    private var label: String {
+        switch mode {
+        case .record: return "촬영 시작"
+        case .pause: return "일시정지"
+        case .resume: return "이어서 촬영"
+        case .saving: return "저장 중"
+        case .shutter: return "광각 사진 찍기"
+        }
+    }
+}
+
+/// 저장 중 버튼 안에서 도는 고리 (움직임 줄이기를 켜면 iOS 기본 표시)
+private struct SavingRing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spinning = false
+
+    var body: some View {
+        if reduceMotion {
+            ProgressView().tint(.white)
+        } else {
+            Circle().trim(from: 0, to: 0.7)
+                .stroke(DB.nightSub, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .onAppear {
+                    withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spinning = true }
+                }
+        }
+    }
+}
+
+/// 오른쪽 아래 완료 버튼 (Polycam 의 Done): 사진이 끝낼 만큼 모이면 초록으로 켜진다. 그 전에 누르면 몇 장 더 필요한지 알려 준다
+private struct DoneButton: View {
+    let active: Bool          // 촬영 중일 때만 누를 수 있다
+    let ready: Bool           // 사진이 끝낼 만큼 모임
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("완료", systemImage: "checkmark")
+                .font(.subheadline)
+                .foregroundStyle(ready ? Color.white : DB.nightSub)
+                .padding(.horizontal, DB.Space.l)
+                .frame(minHeight: DB.minTap)
+                .background(ready ? DB.accent : Color.clear, in: Capsule())
+                .overlay(Capsule().stroke(ready ? Color.clear : DB.nightSub, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .disabled(!active)
+        .accessibilityLabel("촬영 완료")
+        .accessibilityHint(ready ? "지금까지 찍은 곳을 3D 로 보여 줘요" : "사진이 조금 더 모이면 끝낼 수 있어요")
+    }
+}
+
+/// 촬영 팁 (위 왼쪽 '촬영 팁', 처음 촬영할 때는 저절로): 찍기 전에 부탁할 것과 촬영 화면 읽는 법
+private struct CaptureTipsSheet: View {
+    let kind: CaptureKind
+    let roomPlan: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("찍기 전에") {
+                    ForEach(PreScanChecklist.items(for: kind)) { item in
+                        Label(item.text, systemImage: item.icon)
+                    }
+                    if kind == .room, !roomPlan {
+                        Label("창문, 문, 구석이 모두 보이게 찍어 주세요", systemImage: "door.left.hand.open")
+                    }
+                }
+                Section("촬영 화면") {
+                    Label("아래 가운데 버튼을 누르면 시작하고, 다시 누르면 잠시 멈춰요. 멈춘 동안에는 사진을 저장하지 않아요",
+                          systemImage: "pause.circle")
+                    Label("사진이 끝낼 만큼 모이면 오른쪽 아래 완료 버튼이 초록으로 켜져요", systemImage: "checkmark.circle")
+                    Label("완료를 누르면 지금까지 찍은 곳을 3D 로 보여 줘요. 빈 곳이 있으면 '더 찍기'로 이어 찍어요", systemImage: "cube.transparent")
+                    Label("오른쪽 위에 경고가 뜨면 눌러서 고치는 방법을 볼 수 있어요", systemImage: "exclamationmark.triangle")
+                    if kind == .room, roomPlan {
+                        Label("시작하면 화면이 파랗게 덮여요. 비춘 곳은 파란색이 걷히고 흰 그물이 보여요. 파란 곳이 남지 않게 둘러 찍어 주세요",
+                              systemImage: "square.grid.3x3.fill")
+                        Label("굵은 흰 선은 찾아낸 벽, 문, 창, 가구예요", systemImage: "cube")
+                        Label("가구는 하나씩 전체가 한 화면에 들어오게도 찍어 주세요. 왼쪽 위 가구 표시를 누르면 다 찍은 가구를 볼 수 있어요",
+                              systemImage: "sofa")
+                    }
+                }
+            }
+            .navigationTitle("촬영 팁")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("확인") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
 /// 화면 위 가구 목록: RoomPlan 이 찾은 가구마다 전체 사진 여부. 초록 ✓ = 전체 사진 있음 (뒤의 숫자 = 서로 다른 방향 수), 민트 ✓ = 같은 모양 가구의 사진으로 대신, 회색 = 아직
 private struct FurnitureChecklist: View {
     let chips: [FurnitureChip]
+    var showsCount = true                 // 앞의 '가구 2/5' (촬영 화면은 왼쪽 위 표시가 이미 보여 줘서 끈다)
 
     var body: some View {
         let done = chips.filter { $0.state != .pending }.count
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: DB.Space.xs) {
+                if showsCount {
                 Text("가구 \(done)/\(chips.count)")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, DB.Space.m).padding(.vertical, DB.Space.s)
                     .background(done == chips.count ? DB.accent : DB.scrim, in: Capsule())
                     .accessibilityLabel("가구 \(chips.count)개 중 \(done)개 전체 사진 있음")
+                }
                 ForEach(chips) { chip in
                     HStack(spacing: DB.Space.xs) {
                         Image(systemName: chip.symbol)
@@ -400,88 +914,7 @@ private struct FurnitureChecklist: View {
     }
 }
 
-/// 첫 바퀴 뒤 '아직 전체 사진이 없는 가구' 안내 띠 (초록). 촬영 경고 띠가 떠 있으면 경고가 먼저다
-private struct FurnitureTipBanner: View {
-    let tip: FurnitureTip
-
-    var body: some View {
-        HStack(spacing: DB.Space.m) {
-            Image(systemName: tip.icon)
-                .font(.title2.weight(.semibold))
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: DB.Space.xxs) {
-                Text(tip.title).font(.headline)
-                Text(tip.detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(.white)
-        .padding(DB.Space.l)
-        .frame(maxWidth: .infinity)
-        .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-        .dbShadow(.card)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// 촬영을 마친 뒤 0.5× 광각 사진 화면: 가구 하나씩 전체가 들어오게 찍는다 (ARSession 은 멈춘 상태라 포즈 · 깊이는 없음)
-private struct WideShotScreen: View {
-    let step: CaptureFlowModel.WideStep
-    let session: AVCaptureSession
-    let busy: Bool
-    let onShoot: () -> Void
-    let onSkip: () -> Void
-    let onSkipAll: () -> Void
-
-    private var guide: String {
-        "벽 쪽으로 최대한 물러나 \(Josa.eulReul(step.label)) 화면 가운데에 두고, 전체가 다 들어오게 찍어 주세요"
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            UltraWidePreview(session: session).ignoresSafeArea()
-            VStack(spacing: DB.Space.m) {
-                VStack(spacing: DB.Space.xs) {
-                    Text("0.5× 광각 \(step.index + 1)/\(step.total)").font(.caption.weight(.bold).monospacedDigit())
-                    Text(step.alsoCount > 0 ? "\(step.label) (같은 모양 \(step.alsoCount)개도 이 사진으로)" : step.label)
-                        .font(.headline)
-                    Text(guide).font(.subheadline).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .foregroundStyle(.white)
-                .padding(DB.Space.l)
-                .frame(maxWidth: .infinity)
-                .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-                .padding(.top, DB.minTap + DB.Space.m)                    // 위쪽 닫기 버튼과 제목 아래
-                Spacer()
-                HStack {
-                    Button("모두 건너뛰기", action: onSkipAll)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 96)
-                    Spacer()
-                    Button(action: onShoot) {
-                        ZStack {
-                            Circle().stroke(.white, lineWidth: 5).frame(width: 78, height: 78)
-                            Circle().fill(busy ? DB.faint : Color.white).frame(width: 64, height: 64)
-                        }
-                    }
-                    .disabled(busy)
-                    .accessibilityLabel("광각 사진 찍기")
-                    Spacer()
-                    Button("건너뛰기", action: onSkip)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 96)
-                }
-                .foregroundStyle(.white)
-                .padding(.bottom, DB.Space.xxl)
-            }
-            .padding(.horizontal)
-        }
-    }
-}
-
-/// 촬영 전 확인 (시작 전 화면에만). 찍는 사람에게는 두세 가지만 부탁하고 나머지(초점 · 저장 · 흔들림 · 덜 찍힌 곳)는 앱 · 서버가 맡는다 (AI 팀과 합의)
+/// 촬영 전 확인 (촬영 화면의 촬영 팁, 매물 등록 화면). 찍는 사람에게는 두세 가지만 부탁하고 나머지(초점 · 저장 · 흔들림 · 덜 찍힌 곳)는 앱 · 서버가 맡는다 (AI 팀과 합의)
 struct PreScanChecklist: View {
     struct Item: Identifiable {
         let icon: String
@@ -601,31 +1034,6 @@ private struct CoverageMiniMap: View {
         let dot = Path(ellipseIn: CGRect(x: me.x - 5, y: me.y - 5, width: 10, height: 10))
         context.fill(dot, with: .color(DB.here))
         context.stroke(dot, with: .color(.white), lineWidth: 2)
-    }
-}
-
-/// 덜 찍힌 곳 안내: 가야 할 쪽을 가리키는 화살표 + 한 줄 (미니맵의 주황색 동그라미 쪽, Object Capture 의 화살표 참고)
-private struct CoverageGapBanner: View {
-    let info: CoverageGapInfo
-
-    var body: some View {
-        HStack(spacing: DB.Space.m) {
-            Image(systemName: info.near ? "arrow.down.to.line" : "arrow.up")   // 발밑이면 '아래로 기울이기'
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.white)
-                .rotationEffect(.degrees(info.near ? 0 : info.bearingDeg))
-                .frame(width: 44, height: 44)
-                .background(DB.warningFill, in: Circle())
-            VStack(alignment: .leading, spacing: DB.Space.xxs) {
-                Text(info.title).font(.headline)
-                Text(info.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(DB.Space.m)
-        .frame(maxWidth: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-        .accessibilityElement(children: .combine)
     }
 }
 

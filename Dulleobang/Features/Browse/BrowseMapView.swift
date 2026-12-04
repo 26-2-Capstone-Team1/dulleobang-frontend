@@ -259,7 +259,8 @@ private struct BrowseMapContent: View {
     }
 }
 
-/// 지도 가격 말풍선: 동그란 사진, "3D"/"보/월"/"전세", "1000/54". 3D 매물은 초록, 누른 핀은 검정으로 조금 크게.
+/// 지도 가격 말풍선: 동그란 사진, "3D"/"생성 중"/"보/월"/"전세", "1000/54". 3D 매물은 초록, 누른 핀은 검정으로 조금 크게.
+/// 3D 를 만드는 중이면 흰 말풍선에 모래시계와 "생성 중" (12.04)
 /// 지도 위라 글자는 caption2 이하로 두고, Dynamic Type 은 지도를 덮지 않는 데까지만 따른다
 struct PriceBubble: View {
     let listing: Listing
@@ -278,7 +279,8 @@ struct PriceBubble: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: DB.Space.xxs) {
                         if listing.isSpaceReady { Image(systemName: "cube.fill") }
-                        Text(listing.isSpaceReady ? "3D" : (Fmt.isJeonse(listing) ? "전세" : "보/월"))
+                        else if listing.isSpaceGenerating { Image(systemName: "hourglass") }
+                        Text(listing.isSpaceReady ? "3D" : listing.isSpaceGenerating ? "생성 중" : (Fmt.isJeonse(listing) ? "전세" : "보/월"))
                     }
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(textColor)
@@ -301,7 +303,7 @@ struct PriceBubble: View {
         .scaleEffect(selected ? 1.12 : 1, anchor: .bottom)
         .animation(.spring(response: 0.25, dampingFraction: 0.8), value: selected)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Fmt.price(listing) + (listing.isSpaceReady ? ", 3D 공간 있음" : ""))
+        .accessibilityLabel(Fmt.price(listing) + (listing.isSpaceReady ? ", 3D 공간 있음" : listing.isSpaceGenerating ? ", 3D 생성 중" : ""))
     }
 }
 
@@ -317,7 +319,9 @@ struct MapPreviewCard: View {
                 .frame(width: 96, height: 96)
                 .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
                 .overlay(alignment: .topLeading) {
-                    if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.xs) }
+                    if listing.isSpaceReady || listing.isSpaceGenerating {
+                        ThreeDBadge(generating: !listing.isSpaceReady, compact: true).padding(DB.Space.xs)
+                    }
                 }
             VStack(alignment: .leading, spacing: DB.Space.xxs) {
                 if listing.agent?.isVerified == true { VerifiedBrokerBadge() }

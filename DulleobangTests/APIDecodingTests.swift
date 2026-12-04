@@ -20,6 +20,21 @@ final class APIDecodingTests: XCTestCase {
         XCTAssertTrue(l.isSpaceReady)
     }
 
+    /// 실서버는 3D 를 만드는 동안 status 를 NONE 으로 두고 jobId(activeJobId)만 붙인다 → '3D 생성 중' (12.04)
+    func testSpaceGeneratingFromServerShapes() throws {
+        let making = try decode(Listing.self, #"{"listingId": "1", "space3DInfo": {"status": "NONE", "jobId": "9f0c"}}"#)
+        XCTAssertTrue(making.isSpaceGenerating)
+        XCTAssertFalse(making.isSpaceReady)
+        let none = try decode(Listing.self, #"{"listingId": "2", "space3DInfo": {"status": "NONE", "jobId": null}}"#)
+        XCTAssertFalse(none.isSpaceGenerating)
+        let demo = try decode(Listing.self, #"{"listingId": "3", "space3DInfo": {"status": "RUNNING", "jobId": 4}}"#)
+        XCTAssertTrue(demo.isSpaceGenerating, "데모 서버는 RUNNING 으로 준다")
+        let remake = try decode(Listing.self, #"{"listingId": "4", "space3DInfo": {"status": "COMPLETED", "jobId": "9f0d"}}"#)
+        XCTAssertTrue(remake.isSpaceReady, "다시 만드는 동안에도 예전 3D 는 볼 수 있다")
+        XCTAssertFalse(remake.isSpaceGenerating)
+        XCTAssertFalse(try decode(Listing.self, #"{"listingId": "5"}"#).isSpaceGenerating)
+    }
+
     /// AI 메시 파이프라인 결과: 방 메시(meshUri) + 가구별 GLB(objects[].modelUri)
     func testSpaceWithRoomMeshAndFurnitureModels() throws {
         let s = try decode(SpaceResponse.self, #"""

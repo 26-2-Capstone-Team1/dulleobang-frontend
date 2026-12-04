@@ -2,7 +2,8 @@ import PhotosUI
 import SwiftUI
 
 /// 마이페이지 (데모 4번째 화면 · 중개사 인증 후 화면):
-/// 프로필(이름 · 역할) · 알림 · 설정 / 바로가기 3칸(관심 매물 · 내 가구 · 올린 매물) · 내 가구로 맞는 방 찾기 / [중개사 메뉴] / 문의하기 · 중개사 신청하기 · 앱 버전 · 로그아웃
+/// 프로필(이름 · 역할) · 알림 · 설정 / 바로가기 3칸(관심 매물 · 내 가구 · 올린 매물) / [중개사 메뉴] / 문의하기 · 중개사 신청하기 · 앱 버전 · 로그아웃
+/// ('내 가구로 맞는 방 찾기' 는 홈의 '내 가구가 들어가는 방만 보기' 와 같은 화면이라 12.04 에 뺐다)
 struct MyPageView: View {
     var body: some View { TabStack { MyPageContent() } }
 }
@@ -21,7 +22,6 @@ private struct MyPageContent: View {
             VStack(alignment: .leading, spacing: DB.Space.l) {
                 header
                 shortcutTiles
-                CompareBanner(title: "내 가구로 맞는 방 찾기", subtitle: "관심 매물에 내 가구를 자동으로 놓아 비교해요")
 
                 if let agent = session.agent {
                     if agent.isApproved {
@@ -505,7 +505,7 @@ struct MyListingsView: View {
                 ForEach(items) { l in
                     VStack(alignment: .leading, spacing: DB.Space.xs) {
                         ListingRow(listing: l)
-                        StatusBadge(status: l.space3DInfo?.status).padding(.leading, ListingRow.thumb + DB.Space.m)
+                        StatusBadge(listing: l).padding(.leading, ListingRow.thumb + DB.Space.m)
                     }
                     .padding(.vertical, DB.Space.m)
                     Divider()

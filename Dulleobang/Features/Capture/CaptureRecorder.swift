@@ -456,7 +456,12 @@ final class CaptureRecorder {
     private var capturedFrames: Int?                                  // 가구: 솎기 전 장 수 (서버 한도보다 많이 찍어 솎았을 때만, meta.json sampling)
 
     private(set) var isRecording = false
+    private(set) var isPaused = false                             // 일시정지 (사진 저장만 멈춤, pause() / resume())
     var frameCount: Int { poses.count }
+    /// 사진을 찍은 자리 (저장한 차례, 월드 좌표). 끝내기 전 3D 미리보기의 초록 선
+    var cameraPath: [SIMD3<Float>] {
+        poses.map { p in SIMD3<Float>(Float(p.T_wc[0][3]), Float(p.T_wc[1][3]), Float(p.T_wc[2][3])) }
+    }
     /// 카메라가 실제로 움직인 범위 (m, 바닥 기준 상자의 대각선)
     var spanM: Float { Float(coach.spanM) }
     /// 가구 촬영 진행 (가구 둘레를 이어서 돈 각도 · 위에서 내려다본 사진). 방 촬영에서는 쓰지 않는다
@@ -549,9 +554,30 @@ final class CaptureRecorder {
             darkness.maxExposureS = AppConfig.shared.maxExposureS      // 손전등: '셔터가 가장 길게 열렸는지' 를 상한 기준으로 본다
         }
         darkness.maxISO = ExposureCap.maxISO
+        isPaused = false
+        startTimer()
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / AppConfig.shared.sampleHz, repeats: true) { [weak self] _ in
             self?.tick()
         }
+    }
+
+    /// 일시정지 (촬영 화면 가운데 버튼): 사진 저장만 멈춘다. ARSession, RoomPlan, 초점 고정, 셔터 상한, 손전등은 그대로라
+    /// 이어서 찍어도 같은 좌표계, 같은 설정이다. 멈춘 동안 RoomPlan 이 고친 벽과 가구 상자도 계속 받는다
+    func pause() {
+        guard isRecording, !isPaused else { return }
+        isPaused = true
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func resume() {
+        guard isRecording, isPaused else { return }
+        isPaused = false
+        startTimer()
     }
 
     /// 샘플링만 멈춘다 (RoomPlan 후처리 중에도 호출 가능)
@@ -693,7 +719,7 @@ final class CaptureRecorder {
     // MARK: - 샘플링
 
     private func tick() {
-        guard isRecording, let frame = session.currentFrame else { return }
+        guard isRecording, !isPaused, let frame = session.currentFrame else { return }
         let cam = frame.camera
         let tracking = TrackingState(cam.trackingState)
         let depthData = frame.sceneDepth ?? frame.smoothedSceneDepth     // RoomPlan 설정에서는 smoothed 만 올 수 있음
@@ -1007,7 +1033,7 @@ final class CaptureRecorder {
         stats.surfaceLow = coverageLate && (surface ?? 1) < coverage.config.targetShare
         stats.torchAvailable = torchAvailable
         stats.torchOn = torchAvailable && Torch.isOn
-        if let at = torchAutoAt, time - at < 4 { stats.hint = "어두워서 손전등을 켰어요. 오른쪽 위 버튼으로 끌 수 있어요" }
+        if let at = torchAutoAt, time - at < 4 { stats.hint = "어두워서 손전등을 켰어요. 오른쪽 손전등 버튼으로 끌 수 있어요" }
         stats.coverageMap = coverageMap
         if let info = gapInfo, stats.hint == coveragePrompt { stats.coverageGap = info }   // 안내 문구가 '덜 찍힌 곳' 일 때만 화살표 배너
         onStats?(stats)

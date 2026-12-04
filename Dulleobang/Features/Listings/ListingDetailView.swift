@@ -1,4 +1,5 @@
 import MapKit
+import PhotosUI
 import SwiftUI
 
 /// 매물 상세 (데모 "임차인의 매물 보기" 2번째 화면):
@@ -20,6 +21,9 @@ struct ListingDetailView: View {
     @State private var openingChat = false
     @State private var reloadToken = 0
     @State private var isVisible = false
+    @State private var confirmCancelJob = false
+    @State private var showPhotoEditor = false
+    @State private var coverCount = 0                    // 이 기기에서 방금 공간을 촬영해 골라 둔 방 사진 수 (올린 사람만)
 
     /// 이 매물을 올린 중개사 본인인가
     private var isOwner: Bool {
@@ -53,15 +57,16 @@ struct ListingDetailView: View {
                         Image(systemName: "ellipsis")
                     }
                 }
-                #if DEBUG
-                if isOwner {            // 개발용: 다시 찍지 않고 기기에 남은 촬영본으로 실서버 처리를 시험
+                if isOwner {
                     Menu {
+                        Button("매물 사진 바꾸기", systemImage: "photo.on.rectangle") { showPhotoEditor = true }
+                        #if DEBUG                // 개발용: 다시 찍지 않고 기기에 남은 촬영본으로 실서버 처리를 시험
                         Button("저장된 촬영본 올리기 (개발)", systemImage: "tray.and.arrow.up") { showSavedUpload = true }
+                        #endif
                     } label: {
                         Image(systemName: "ellipsis")
                     }
                 }
-                #endif
             }
         }
         .task(id: reloadToken) { await load() }
@@ -76,10 +81,19 @@ struct ListingDetailView: View {
         .sheet(isPresented: $showSavedUpload, onDismiss: { reloadToken += 1 }) {
             SavedCaptureUploadView(listingId: listingId)
         }
+        .sheet(isPresented: $showPhotoEditor, onDismiss: { reloadToken += 1 }) {
+            ListingPhotoEditor(listingId: listingId, currentCount: listing?.photoUris.count ?? 0)
+        }
         .sheet(isPresented: $showReport) {
             ReportSheet(listingId: listingId).presentationDetents([.large])
         }
         .errorAlert($actionError)
+        .confirmationDialog("대기 중인 3D 작업을 취소할까요?", isPresented: $confirmCancelJob, titleVisibility: .visible) {
+            Button("작업 취소", role: .destructive) { Task { await cancelJob() } }
+            Button("계속 기다리기", role: .cancel) {}
+        } message: {
+            Text("AI 가 아직 시작하지 않은 작업이에요. 취소하면 공간을 다시 촬영해 올릴 수 있어요.")
+        }
     }
 
     // MARK: - 본문
@@ -87,10 +101,11 @@ struct ListingDetailView: View {
     private func content(_ l: Listing) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PhotoCarousel(uris: l.photoUris, show3D: l.isSpaceReady,
+                PhotoCarousel(uris: l.photoUris, show3D: l.isSpaceReady, generating3D: l.isSpaceGenerating,
                               onOpen3D: { open3D(l) }, onOpenPlan: { openPlan(l) })
 
                 VStack(alignment: .leading, spacing: DB.Space.xxxl) {
+                    if isOwner, coverCount > 0 { coverPrompt }
                     VStack(alignment: .leading, spacing: DB.Space.xs) {
                         badges(l)
                         Text(Fmt.price(l)).font(.title.weight(.bold)).foregroundStyle(DB.ink)
@@ -150,12 +165,32 @@ struct ListingDetailView: View {
         }
     }
 
-    /// 가격 위 표시: 3D 공간, LiDAR 실측, 인증 중개사 (바탕 없이 아이콘 + 글자)
+    /// 방금 이 기기에서 공간을 촬영했으면 그 사진으로 매물 사진을 바꿀 수 있다고 알린다 (올린 사람만, 12.04)
+    private var coverPrompt: some View {
+        Button { showPhotoEditor = true } label: {
+            HStack(spacing: DB.Space.m) {
+                Image(systemName: "photo.on.rectangle.angled").font(.title3).foregroundStyle(DB.accentInk)
+                VStack(alignment: .leading, spacing: DB.Space.xxs) {
+                    Text("방금 찍은 방 사진 \(coverCount)장이 있어요").font(.subheadline.weight(.semibold)).foregroundStyle(DB.ink)
+                    Text("매물 사진을 실제 방 사진으로 바꿀 수 있어요").font(.caption).foregroundStyle(DB.sub)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(DB.sub)
+            }
+            .padding(DB.Space.m)
+            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.m))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 가격 위 표시: 3D 공간(만드는 중이면 3D 생성 중), LiDAR 실측, 인증 중개사 (바탕 없이 아이콘 + 글자)
     @ViewBuilder private func badges(_ l: Listing) -> some View {
         let measured = l.isSpaceReady && (space?.roomDimensions != nil || space?.roomGeometry?.walls.isEmpty == false)
-        if l.isSpaceReady || l.agent?.isVerified == true {
+        if l.isSpaceReady || l.isSpaceGenerating || l.agent?.isVerified == true {
             HStack(spacing: DB.Space.m) {
                 if l.isSpaceReady { StatusLabel(text: "3D 공간", icon: "cube.fill") }
+                else if l.isSpaceGenerating { StatusLabel(text: "3D 생성 중", icon: "hourglass", color: DB.warning) }
                 if measured { StatusLabel(text: "LiDAR 실측", icon: "ruler") }
                 if l.agent?.isVerified == true { VerifiedBrokerBadge() }
             }
@@ -178,8 +213,15 @@ struct ListingDetailView: View {
 
     private func spaceCard(_ l: Listing) -> some View {
         VStack(alignment: .leading, spacing: DB.Space.m) {
-            switch l.space3DInfo?.status ?? "NONE" {
+            switch l.isSpaceGenerating ? "GENERATING" : (l.space3DInfo?.status ?? "NONE") {
             case "COMPLETED":
+                if regenerating {                                // 다시 촬영한 촬영본으로 새로 만드는 중 (예전 3D 는 그대로 볼 수 있다)
+                    HStack(spacing: DB.Space.s) {
+                        ProgressView()
+                        Text("새 촬영본으로 3D 를 다시 만드는 중" + (job?.percent.map { " \($0)%" } ?? ""))
+                            .font(.subheadline).foregroundStyle(DB.ink)
+                    }
+                }
                 HStack(spacing: DB.Space.m) {
                     Button { openPlan(l) } label: {
                         MiniFloorPlan(room: space.map { Room(space: $0) })
@@ -226,13 +268,17 @@ struct ListingDetailView: View {
                     }
                     .buttonStyle(.dbSecondary)
                 }
-            case "QUEUED", "RUNNING":
+            case "GENERATING":                                   // 실서버는 NONE + jobId, 데모 서버는 QUEUED, RUNNING (Listing.isSpaceGenerating)
                 HStack(spacing: DB.Space.s) {
                     ProgressView()
                     Text(progressText).font(.subheadline).foregroundStyle(DB.ink)
                 }
                 Text("촬영본으로 3D 공간을 만드는 중입니다. 완료되면 이 화면에서 바로 둘러볼 수 있어요.")
                     .font(.caption).foregroundStyle(DB.sub)
+                if isOwner, job?.isQueued == true {             // 대기열에 오래 머물면 취소하고 다시 올릴 수 있다
+                    Button("대기 중인 작업 취소", role: .destructive) { confirmCancelJob = true }
+                        .font(.footnote)
+                }
             case "FAILED":
                 Label("3D 생성에 실패했습니다", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(DB.danger)
@@ -242,7 +288,7 @@ struct ListingDetailView: View {
                 Text("아직 3D 공간이 없는 매물입니다. 사진만 볼 수 있습니다.")
                     .font(.subheadline).foregroundStyle(DB.sub)
             }
-            if isOwner {
+            if isOwner, !l.isSpaceGenerating, !regenerating {   // 만드는 동안 다시 올리면 서버가 거절한다 (409 ACTIVE_JOB_EXISTS)
                 Button {
                     showCapture = true
                 } label: {
@@ -274,8 +320,15 @@ struct ListingDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 이미 3D 가 있는데 다시 촬영한 촬영본으로 새로 만드는 중 (실서버: COMPLETED + jobId. 작업은 올린 사람만 읽을 수 있다)
+    private var regenerating: Bool {
+        guard listing?.isSpaceReady == true, let j = job else { return false }
+        return !j.isDone && !j.isFailed
+    }
+
+    /// 만드는 중 한 줄. 작업을 읽지 못한 사람(올린 사람이 아님)에게는 진행률 없이 '3D 생성 중'
     private var progressText: String {
-        guard let j = job else { return "3D 생성 대기 중" }
+        guard let j = job else { return "3D 생성 중" }
         if j.isQueued { return "3D 생성 대기 중" }
         return "3D 생성 중" + (j.percent.map { " \($0)%" } ?? "")       // 서버 상태 이름(RUNNING …)을 그대로 보여 주던 것
     }
@@ -303,7 +356,11 @@ struct ListingDetailView: View {
     private func bottomBar(_ l: Listing) -> some View {
         HStack(spacing: DB.Space.m) {
             HeartButton(listingId: l.listingId, framed: true)
-            if isOwner {
+            if isOwner, l.isSpaceGenerating || regenerating {    // 만드는 동안에는 다시 올릴 수 없다 (409 ACTIVE_JOB_EXISTS)
+                Button("3D 생성 중") {}
+                    .buttonStyle(.dbPrimary)
+                    .disabled(true)
+            } else if isOwner {
                 Button(l.isSpaceReady ? "공간 다시 촬영" : "공간 촬영하기") { showCapture = true }
                     .buttonStyle(.dbPrimary)
             } else {
@@ -341,17 +398,40 @@ struct ListingDetailView: View {
             let l = try await ListingAPI.get(listingId)
             listing = l
             loadError = nil
+            coverCount = CoverPhotos.saved(listingId: listingId).count
             session.recordView(l)
             if l.isSpaceReady {
                 await reloadSpaceCard()
-            } else if followJob, let jobId = l.space3DInfo?.jobId,
-                      ["QUEUED", "RUNNING"].contains(l.space3DInfo?.status ?? "") {
-                _ = try await JobAPI.wait(jobId, every: 5) { j in job = j }
+            }
+            // 만드는 중이면(처음 만들기, 또는 다시 촬영해 새로 만들기) 끝날 때까지 진행률을 보여 준 뒤 한 번만 다시 불러온다.
+            // 작업은 올린 사람만 읽을 수 있어서 다른 사람에게는 진행률 없이 '3D 생성 중' 만 보인다
+            if followJob, isOwner, let jobId = l.space3DInfo?.jobId, l.isSpaceGenerating || l.isSpaceReady {
+                do {
+                    job = try await JobAPI.wait(jobId, every: 5) { j in job = j }
+                } catch {
+                    return                                       // 진행률을 못 읽어도(취소 포함) 화면은 그대로 둔다
+                }
                 await load(followJob: false)
             }
         } catch {
             if error.isCancellation { return }
             if listing == nil { loadError = error.userMessage } else { actionError = error.userMessage }
+        }
+    }
+
+    /// 대기열에 머문 3D 작업 취소 (올린 사람만). 취소하면 공간을 다시 촬영해 올릴 수 있다 (409 ACTIVE_JOB_EXISTS 해소)
+    private func cancelJob() async {
+        guard let jobId = listing?.space3DInfo?.jobId else { return }
+        do {
+            try await JobAPI.cancel(jobId)
+            job = nil
+            reloadToken += 1
+        } catch {
+            if let e = error as? APIError, e.isMissingEndpoint {
+                actionError = "지금은 앱에서 작업을 취소할 수 없어요"
+            } else {
+                actionError = "작업을 취소하지 못했어요. \(error.userMessage)"
+            }
         }
     }
 
@@ -372,6 +452,7 @@ struct ListingDetailView: View {
 struct PhotoCarousel: View {
     let uris: [String]
     var show3D = false
+    var generating3D = false                 // 3D 를 만드는 중: 누를 수 없는 '3D 생성 중' 칩
     var onOpen3D: () -> Void = {}
     var onOpenPlan: () -> Void = {}
     @State private var index = 0
@@ -419,6 +500,10 @@ struct PhotoCarousel: View {
                         chip(icon: "square.split.bottomrightquarter", text: "평면도", fill: Color.white, fg: DB.ink)
                     }
                     .buttonStyle(.plain)
+                }
+                if generating3D {
+                    chip(icon: "hourglass", text: "3D 생성 중", fill: DB.scrim, fg: Color.white)
+                        .accessibilityLabel("3D 공간을 만드는 중")
                 }
                 Spacer(minLength: 0)
             }
@@ -648,6 +733,157 @@ private struct LocationPreview: View {
             .allowsHitTesting(false)
             Text(caption.isEmpty ? "정확한 위치는 중개사에게 확인하세요" : "\(caption) 부근이에요. 정확한 위치는 중개사에게 확인하세요")
                 .font(.caption).foregroundStyle(DB.sub)
+        }
+    }
+}
+
+// MARK: - 매물 사진 바꾸기
+
+/// 매물 사진 바꾸기 (올린 사람만, 12.04). 이 기기에서 방금 공간을 촬영했으면 촬영 사진에서 고른 방 사진이 먼저 들어 있고,
+/// 앨범에서 더할 수도 있다. 서버는 사진을 통째로 바꾸고 첫 장을 대표 사진으로 쓴다 (POST /listings/{id}/images)
+struct ListingPhotoEditor: View {
+    let listingId: String
+    let currentCount: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var photos: [PickedPhoto] = []
+    @State private var selected: [UUID] = []
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var fromCapture = 0                   // 앞쪽의 촬영 사진 장 수
+    @State private var loading = false
+    @State private var progress: Double?
+    @State private var error: String?
+
+    private var maxCount: Int { AppConfig.shared.maxListingPhotos }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DB.Space.l) {
+                    Text(lead).font(.subheadline).foregroundStyle(DB.sub).fixedSize(horizontal: false, vertical: true)
+                    if !photos.isEmpty {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: DB.Space.s), count: 3), spacing: DB.Space.s) {
+                            ForEach(photos) { tile($0) }
+                        }
+                    }
+                    PhotosPicker(selection: $pickerItems, maxSelectionCount: maxCount, selectionBehavior: .ordered, matching: .images) {
+                        Label("앨범에서 사진 더하기", systemImage: "photo.on.rectangle")
+                    }
+                    .buttonStyle(.dbSecondary)
+                    .disabled(progress != nil)
+                    if loading {
+                        HStack(spacing: DB.Space.s) {
+                            ProgressView()
+                            Text("사진 불러오는 중…").font(.caption).foregroundStyle(DB.sub)
+                        }
+                    }
+                    if let progress {
+                        VStack(alignment: .leading, spacing: DB.Space.xs) {
+                            Text("사진 올리는 중").font(.caption).foregroundStyle(DB.sub)
+                            ProgressView(value: progress)
+                        }
+                    }
+                }
+                .padding(DB.Space.xl)
+            }
+            .navigationTitle("매물 사진 바꾸기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("바꾸기") { Task { await save() } }
+                        .disabled(selected.isEmpty || progress != nil || loading)
+                }
+            }
+            .task { loadCaptured() }
+            .onChange(of: pickerItems) { _, items in Task { await addFromAlbum(items) } }
+            .errorAlert($error)
+        }
+    }
+
+    private var lead: String {
+        var text = "고른 순서대로 매물 사진이 돼요. 1번이 목록에 보이는 대표 사진이에요."
+        if currentCount > 0 { text += " 지금 사진 \(currentCount)장은 모두 바뀌어요." }
+        if fromCapture > 0 { text += " 앞의 \(fromCapture)장은 이 기기에서 찍은 공간 촬영 사진 중 방이 잘 보이는 것을 고른 거예요." }
+        if photos.isEmpty { text += " 앨범에서 방 사진을 골라 주세요." }
+        return text
+    }
+
+    private func tile(_ p: PickedPhoto) -> some View {
+        let order = selected.firstIndex(of: p.id)
+        return Button {
+            if let order { selected.remove(at: order) } else if selected.count < maxCount { selected.append(p.id) }
+        } label: {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { Image(uiImage: p.thumb).resizable().scaledToFill() }
+                .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
+                .overlay(RoundedRectangle(cornerRadius: DB.Radius.s).stroke(order != nil ? DB.ink : DB.line, lineWidth: order != nil ? 2 : 1))
+                .overlay(alignment: .topTrailing) {
+                    ZStack {
+                        if let order {
+                            Circle().fill(DB.ink)
+                            Text("\(order + 1)").font(.caption2.weight(.bold)).foregroundStyle(Color.white)
+                        } else {
+                            Circle().fill(Color.white)
+                            Circle().stroke(DB.line)
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                    .padding(DB.Space.s)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(order.map { "\($0 + 1)번째로 고른 사진" } ?? "고르지 않은 사진")
+    }
+
+    /// 이 기기에서 방금 공간을 촬영했으면 그때 골라 둔 방 사진 (CoverPhotos)
+    private func loadCaptured() {
+        guard photos.isEmpty else { return }
+        let picked: [PickedPhoto] = CoverPhotos.saved(listingId: listingId).enumerated().compactMap { i, url in
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+            return PickedPhoto(name: String(format: "room_%02d.jpg", i + 1), data: data, thumb: image.downscaled(maxPixel: 360))
+        }
+        photos = picked
+        selected = picked.map(\.id)
+        fromCapture = picked.count
+    }
+
+    private func addFromAlbum(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+        let maxPixel = AppConfig.shared.photoMaxPixel
+        for item in items {
+            guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
+            let processed = await Task.detached(priority: .userInitiated) { () -> (Data, UIImage)? in
+                guard let image = UIImage(data: raw) else { return nil }
+                let scaled = image.downscaled(maxPixel: maxPixel)
+                guard let jpeg = scaled.jpegData(compressionQuality: 0.85) else { return nil }
+                return (jpeg, scaled.downscaled(maxPixel: 360))
+            }.value
+            guard let processed else { continue }
+            let p = PickedPhoto(name: String(format: "photo_%02d.jpg", photos.count + 1), data: processed.0, thumb: processed.1)
+            photos.append(p)
+            if selected.count < maxCount { selected.append(p.id) }
+        }
+        pickerItems = []
+    }
+
+    private func save() async {
+        let chosen = selected.compactMap { id in photos.first { $0.id == id } }
+        guard !chosen.isEmpty else { return }
+        progress = 0
+        defer { progress = nil }
+        do {
+            let files = chosen.enumerated().map { (filename: String(format: "photo_%02d.jpg", $0.offset + 1), data: $0.element.data) }
+            try await ListingAPI.uploadImages(listingId, images: files) { p in
+                Task { @MainActor in progress = p }
+            }
+            CoverPhotos.clear(listingId: listingId)
+            dismiss()
+        } catch {
+            if !error.isCancellation { self.error = error.userMessage }
         }
     }
 }

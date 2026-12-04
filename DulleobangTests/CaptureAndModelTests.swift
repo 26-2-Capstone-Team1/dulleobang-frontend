@@ -1,3 +1,4 @@
+import SceneKit
 import XCTest
 import simd
 @testable import Dulleobang
@@ -1771,5 +1772,121 @@ final class CoverageMapTests: XCTestCase {
         XCTAssertLessThan(ahead.y, 50, "바라보는 쪽이 위")
         XCTAssertGreaterThan(right.x, 50, "+x 를 볼 때 +z 는 오른쪽")
         XCTAssertEqual(right.y, 50, accuracy: 1e-6)
+    }
+}
+
+/// 촬영 사진으로 매물 대표 사진 고르기 (12.04)
+final class CoverPhotoTests: XCTestCase {
+    /// yawDeg 쪽을 pitchDeg 만큼 위로 보는 카메라. portrait = 폰을 세로로 든 방향 (센서 x 축이 세계 아래쪽)
+    private func pose(_ id: Int, yawDeg: Double, pitchDeg: Double = 0, blur: Double = 0.5, floor: Double = 0.1,
+                      portrait: Bool = true) -> PoseRecord {
+        let yaw = yawDeg * .pi / 180, pitch = pitchDeg * .pi / 180
+        let f = SIMD3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))      // 보는 쪽 (카메라 -z)
+        var right = simd_normalize(simd_cross(f, SIMD3<Double>(0, 1, 0)))
+        var up = simd_cross(right, f)
+        if portrait { (right, up) = (-up, right) }
+        let z = -f
+        let T: [[Double]] = [[right.x, up.x, z.x, 0], [right.y, up.y, z.y, 0], [right.z, up.z, z.z, 0], [0, 0, 0, 1]]
+        return PoseRecord(frameId: id, ts: Double(id), T_wc: T, K: .init(fx: 1450, fy: 1450, cx: 960, cy: 720),
+                          width: 1920, height: 1440, tracking: "normal", depth: true, blurPx: blur, floorShare: floor)
+    }
+
+    func testPicksSharpLevelViewsFacingDifferentWays() {
+        var poses = (0..<36).map { pose($0, yawDeg: Double($0 * 10)) }                 // 제자리 한 바퀴, 10° 마다
+        poses.append(pose(100, yawDeg: 5, pitchDeg: -60))                              // 바닥을 내려다봄
+        poses.append(pose(101, yawDeg: 15, blur: 4))                                   // 많이 흔들림
+        poses.append(pose(102, yawDeg: 25, floor: 0.8))                                // 바닥만 가득
+        var depth: [Int: Double] = [:]
+        for i in 0..<36 { depth[i] = i == 9 ? 4.5 : 2.0 }                               // 90° 쪽이 가장 멀리 보인다
+        let c = CoverPhotos.candidates(poses, depthMedian: depth)
+        XCTAssertEqual(c.first?.frameId, 9, "방을 가장 멀리까지 보는 사진이 대표")
+        XCTAssertFalse(c.contains { [100, 101, 102].contains($0.frameId) }, "내려다본 사진, 흔들린 사진, 바닥만 찍힌 사진은 빠진다")
+        let first3 = Array(c.prefix(3))
+        for (i, a) in first3.enumerated() {
+            for b in first3[(i + 1)...] {
+                XCTAssertGreaterThanOrEqual(CoverPhotos.yawGap(a.yawDeg, b.yawDeg), 60 - 1e-6, "서로 다른 방향")
+            }
+        }
+        XCTAssertEqual(c.count, 36, "사람이 찍혀 빠질 때를 위해 나머지도 뒤에 둔다")
+    }
+
+    func testUprightRotationFollowsHowThePhoneWasHeld() {
+        XCTAssertEqual(CoverPhotos.uprightRotation(pose(0, yawDeg: 0, portrait: false).T_wc), 0, "가로로 들면 그대로")
+        XCTAssertEqual(CoverPhotos.uprightRotation(pose(0, yawDeg: 30, portrait: true).T_wc), 90, "세로로 들면 시계 방향 90°")
+        XCTAssertEqual(CoverPhotos.yawGap(170, -170), 20, accuracy: 1e-9)
+    }
+}
+
+/// 촬영 화면의 흰 선 (RoomPlan 이 찾은 벽과 가구) 과 그 막대 도형 (12.04)
+final class ScanOverlayTests: XCTestCase {
+    func testBoxEdgesFollowTheBoxAxes() {
+        var t = simd_float4x4(simd_quatf(angle: .pi / 2, axis: SIMD3(0, 1, 0)))
+        t.columns.3 = SIMD4(1, 0.5, -2, 1)
+        let pts = RoomPlanExport.boxEdges(t, size: SIMD3(2, 1, 0.5))
+        XCTAssertEqual(pts.count, 24)
+        var lengths: [Float] = []
+        for i in stride(from: 0, to: pts.count, by: 2) { lengths.append(simd_length(pts[i + 1] - pts[i])) }
+        XCTAssertEqual(lengths.filter { abs($0 - 2) < 1e-4 }.count, 4)      // 가로
+        XCTAssertEqual(lengths.filter { abs($0 - 1) < 1e-4 }.count, 4)      // 높이
+        XCTAssertEqual(lengths.filter { abs($0 - 0.5) < 1e-4 }.count, 4)    // 깊이
+        let ys = pts.map { $0.y }, zs = pts.map { $0.z }, xs = pts.map { $0.x }
+        XCTAssertEqual(ys.min() ?? -1, 0, accuracy: 1e-4)
+        XCTAssertEqual(ys.max() ?? -1, 1, accuracy: 1e-4)
+        XCTAssertEqual((zs.max() ?? 0) - (zs.min() ?? 0), 2, accuracy: 1e-4)   // 90° 돈 상자의 가로는 월드 z 쪽
+        XCTAssertEqual((xs.max() ?? 0) + (xs.min() ?? 0), 2, accuracy: 1e-4)   // 가운데 x = 1
+    }
+
+    func testWallRectangleIsAClosedLoop() {
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(0, 1.2, -3, 1)
+        let pts = RoomPlanExport.rectangleEdges(t, width: 4, height: 2.4)
+        XCTAssertEqual(pts.count, 8)
+        XCTAssertEqual(pts.map { $0.x }.min() ?? 0, -2, accuracy: 1e-4)
+        XCTAssertEqual(pts.map { $0.x }.max() ?? 0, 2, accuracy: 1e-4)
+        XCTAssertEqual(pts.map { $0.y }.min() ?? -1, 0, accuracy: 1e-4)
+        XCTAssertEqual(pts.map { $0.y }.max() ?? -1, 2.4, accuracy: 1e-4)
+        XCTAssertTrue(pts.allSatisfy { abs($0.z + 3) < 1e-4 })
+        for i in stride(from: 1, to: 7, by: 2) { XCTAssertEqual(pts[i], pts[i + 1]) }    // 변의 끝 = 다음 변의 시작
+        XCTAssertEqual(pts[7], pts[0])
+    }
+
+    func testBarsMakeOneBoxPerSegment() {
+        let pts: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 0, 0), SIMD3(0, 2, 0),
+                                   SIMD3(5, 5, 5), SIMD3(5, 5, 5)]
+        let g = ARCameraView.Coordinator.bars(pts, width: 0.01)
+        XCTAssertEqual(g?.sources(for: .vertex).first?.vectorCount, 16)     // 길이 0 인 선은 건너뛴다
+        XCTAssertEqual(g?.elements.first?.primitiveCount, 24)                // 막대마다 삼각형 12개
+        XCTAssertNil(ARCameraView.Coordinator.bars([], width: 0.01))
+    }
+}
+
+/// 끝내기 전 3D 미리보기 (12.04)
+final class ScanPreviewTests: XCTestCase {
+    func testTrianglesTurnToFaceTheirNormals() {
+        // 바닥 삼각형 둘: 위(+y)를 보는 법선. 하나는 위에서 보아 반시계, 하나는 시계 방향으로 감겨 있다
+        let v: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0, 0, 1), SIMD3(1, 0, 0), SIMD3(1, 0, 1)]
+        let n = [SIMD3<Float>](repeating: SIMD3(0, 1, 0), count: 4)
+        var idx: [UInt32] = [0, 1, 2,   2, 3, 1]
+        ScanPreviewContent.orientTriangles(&idx, vertices: v, normals: n)
+        for t in stride(from: 0, to: idx.count, by: 3) {
+            let a = v[Int(idx[t])], b = v[Int(idx[t + 1])], c = v[Int(idx[t + 2])]
+            XCTAssertGreaterThan(simd_dot(simd_cross(b - a, c - a), SIMD3(0, 1, 0)), 0, "삼각형 \(t / 3) 이 법선 쪽에서 반시계")
+        }
+        XCTAssertEqual(Set(idx), [0, 1, 2, 3])       // 꼭짓점은 그대로
+    }
+
+    func testBoundsUseMeshInWorldThenLines() {
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(10, 0, 0, 1)
+        let mesh = ScanPreviewContent.Mesh(transform: t, vertices: [SIMD3(0, 0, 0), SIMD3(1, 2, 3)],
+                                           normals: [SIMD3(0, 1, 0), SIMD3(0, 1, 0)], indices: [])
+        let withMesh = ScanPreviewContent(meshes: [mesh], path: [SIMD3(-50, 0, 0), SIMD3(-49, 0, 0)])
+        XCTAssertEqual(withMesh.bounds?.min, SIMD3(10, 0, 0))     // 그물이 있으면 그물만 (사진 자리는 넣지 않는다)
+        XCTAssertEqual(withMesh.bounds?.max, SIMD3(11, 2, 3))
+        let pathOnly = ScanPreviewContent(path: [SIMD3(0, 1.4, 0), SIMD3(2, 1.4, -1)])
+        XCTAssertEqual(pathOnly.bounds?.min, SIMD3(0, 1.4, -1))
+        XCTAssertFalse(pathOnly.isEmpty)
+        XCTAssertTrue(ScanPreviewContent().isEmpty)
+        XCTAssertNil(ScanPreviewContent().bounds)
     }
 }
