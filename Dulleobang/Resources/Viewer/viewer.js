@@ -260,6 +260,9 @@ function clearRun(ax, az, bx, bz, m) {
 async function loadScene(p) {
   const gen = ++loadGen;
   const stale = () => gen !== loadGen;
+  // 앱이 준 이 장면의 표: 이 장면의 이벤트(진행 · 실패 · 완료 · 범위)에 붙여 돌려준다. 앱은 앞 장면에서 늦게 온 것을 버린다
+  // (stale() 은 다음 loadScene 이 돈 뒤에만 막는다: 그 직전에 보낸 앞 장면의 실패는 앱이 새 장면을 보낸 뒤에 받을 수 있다)
+  const tok = typeof p.token === 'number' ? { token: p.token } : {};
   let cleared;
   sceneClear = new Promise((r) => { cleared = r; });
   try {
@@ -275,14 +278,14 @@ async function loadScene(p) {
     const removed = new Set(p.removed || []), glassList = p.glass || [];
     sceneObjects = new Map(objects.map((o) => [o.objectId, o]));
     removedNow = new Set(removed);
-    const progress = (ev) => { if (ev?.total) post({ type: 'progress', value: ev.loaded / ev.total }); };
+    const progress = (ev) => { if (ev?.total) post({ type: 'progress', value: ev.loaded / ev.total, ...tok }); };
     if (want.kind === 'splat') {
       const GS = await import('@mkkellogg/gaussian-splats-3d');
       // WKWebView 는 cross-origin isolation 이 아니므로 SharedArrayBuffer 를 쓰지 않는다
       const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, dynamicScene: false });
       await viewer.addSplatScene(want.url, {
         showLoadingUI: false, progressiveLoad: false, splatAlphaRemovalThreshold: 5,
-        onProgress: (pct) => post({ type: 'progress', value: (Number(pct) || 0) / 100 }),
+        onProgress: (pct) => post({ type: 'progress', value: (Number(pct) || 0) / 100, ...tok }),
       });
       if (stale()) { try { viewer.dispose?.(); } catch (_) {} return; }
       splat = viewer;
@@ -294,7 +297,7 @@ async function loadScene(p) {
           root = await loadScan(want.url, progress);
         } catch (e) {
           // 방 메시를 못 읽음 (파일이 깨졌거나 너무 커서 메모리가 모자람) → 앱이 점구름(pointsUri)이 있으면 그것으로 다시 연다
-          if (want.kind === 'mesh') { if (!stale()) post({ type: 'meshFailed', message: String(e?.message || e) }); return; }
+          if (want.kind === 'mesh') { if (!stale()) post({ type: 'meshFailed', message: String(e?.message || e), ...tok }); return; }
           throw e;
         }
         if (stale()) { disposeTree(root); return; }
@@ -306,7 +309,7 @@ async function loadScene(p) {
       buildBlockout(objects, removed, glassList);
     }
     if (!(await loadObjectModels(objects, removed, p.objectFrame, stale))) return;
-    if (room.hasGeometry === false) adoptScanBounds();
+    if (room.hasGeometry === false) adoptScanBounds(tok);
     prepareScanMask(objects);
     applyScanMask(scanHiddenIds(removed));
     buildWalkGrid(objects);
@@ -318,9 +321,9 @@ async function loadScene(p) {
     buildOverlay(objects, removed, glassList);
     setOverlay(overlayOn);
     setMode(mode, true);
-    post({ type: 'loaded' });
+    post({ type: 'loaded', ...tok });
   } catch (e) {
-    if (!stale()) post({ type: 'error', message: '3D 장면 로딩 실패: ' + (e?.message || e) });
+    if (!stale()) post({ type: 'error', message: '3D 장면 로딩 실패: ' + (e?.message || e), ...tok });
   } finally {
     cleared();                                // (일찍 끝나도 기다리는 가구가 멈추지 않게)
   }
@@ -814,8 +817,8 @@ function detectFrame(box, o) {
   return best.se > 0.5 ? 'fit' : best.name;
 }
 
-// 서버가 방 구조(roomGeometry)를 안 줬으면 방 메시의 크기에서 바닥 · 천장 · 범위를 잡고 앱에 알린다
-function adoptScanBounds() {
+// 서버가 방 구조(roomGeometry)를 안 줬으면 방 메시의 크기에서 바닥 · 천장 · 범위를 잡고 앱에 알린다 (tok: 이 장면의 표)
+function adoptScanBounds(tok = {}) {
   const target = scan?.root || (splat ?? null);
   if (!target) return;
   const b = new THREE.Box3().setFromObject(target);
@@ -825,7 +828,7 @@ function adoptScanBounds() {
   room = { ...room, floorY: b.min.y, ceilingY: b.max.y, bboxMin: v(b.min), bboxMax: v(b.max), adopted: true };
   // 이미 놓은 가구는 새 바닥으로 함께 옮긴다: 바닥에서 띄운 높이(앱의 elevation)는 그대로
   if (dy) for (const f of furn.values()) { f.root.position.y += dy; placeFloorMarks(f); }
-  post({ type: 'bounds', min: room.bboxMin, max: room.bboxMax });
+  post({ type: 'bounds', min: room.bboxMin, max: room.bboxMax, ...tok });
 }
 
 // ---------------------------------------------------------------- glass (서버가 LiDAR 로 찾은 투명 유리)
@@ -2063,11 +2066,9 @@ async function addFurniture(f) {
     shadow.raycast = () => {};
     stem.raycast = () => {};
     root.add(pad, lines, lb, shadow, stem);
-    // 띄운 높이는 천장 아래로 (불러오는 사이 뷰어가 방 메시에서 바닥 · 천장을 다시 잡았을 수 있다; 앱도 같은 식으로 맞춘다)
-    // (방 구조가 없는 매물에서 아직 방 메시로 천장을 못 잡았으면 어림 천장이라 깎지 않는다: 앱이 .bounds 때 맞춘다)
-    const guessCeil = !room || (room.hasGeometry === false && !room.adopted);
-    const maxLift = guessCeil ? Infinity : Math.max(0, room.ceilingY - room.floorY - f.dims.height);
-    root.position.set(f.x, (room ? room.floorY : 0) + Math.min(Math.max(0, f.elevation || 0), maxLift), f.z);
+    // 띄운 높이는 앱이 정한 그대로 (setFurnitureTransform 과 같다). 받침 없는 가구는 앱이 천장 아래로 맞춰 보내고
+    // (clampElevation · .bounds), 받침 위의 가구는 천장을 넘어도 받침 위에 둔다: 여기서 깎으면 앱과 달리 받침 속에 그려진다
+    root.position.set(f.x, (room ? room.floorY : 0) + Math.max(0, f.elevation || 0), f.z);
     root.rotation.y = (f.yaw || 0) * D2R;
     furnGroup.add(root);
     furn.set(f.id, { root, pad, lines, label: lb, dims: f.dims, shadow, stem });
