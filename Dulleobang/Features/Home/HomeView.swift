@@ -61,9 +61,7 @@ private struct HomeContent: View {
                     }
                 }
 
-                CompareBanner()                         // 둘러방만의 기능: 내 가구가 들어가는 방 찾기
-                    .padding(.horizontal, DB.Space.xl)
-                    .padding(.top, DB.Space.xxl)
+                // '내 가구가 들어가는 방만 보기' 바로가기는 12.04 에 뺐다 (가구로 매물 비교는 관심 매물의 '내 가구로 비교하기')
 
                 VStack(alignment: .leading, spacing: DB.Space.m) {
                     HStack {
@@ -112,6 +110,7 @@ private struct HomeContent: View {
             if loadedKey != key { latest = [] }            // 다른 조건의 결과를 새 필터 밑에 남겨 두지 않는다
             await load()
             if loadError == nil { loadedKey = key }
+            LaunchGate.shared.markReady()                   // 앱을 켰을 때: 첫 목록이 오면 시작 화면을 걷는다
         }
         .sheet(isPresented: $showFilter) {
             FilterSheet(query: $filter).presentationDetents([.large])

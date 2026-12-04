@@ -127,7 +127,7 @@ struct FrameSampler {
             }
             if let prompt = coveragePrompt { return prompt }                 // 벽 · 바닥 중 덜 찍힌 곳 (첫 바퀴 뒤)
             if furnitureMissing > 0 {
-                return "가구 \(furnitureMissing)개는 아직 전체 사진이 없어요. 위 목록의 회색 가구를 하나씩 전체가 한 화면에 들어오게 찍어 주세요 (일부가 가려져도 괜찮아요)"
+                return "가구 \(furnitureMissing)개는 아직 전체 사진이 없어요. 왼쪽 위 가구 표시를 누르면 어떤 가구인지 보여요. 하나씩 전체가 한 화면에 들어오게 찍어 주세요 (일부가 가려져도 괜찮아요)"
             }
             if !coverageKnown, kept < goodFrames { return "좋아요. 방을 한 바퀴 더 천천히 둘러보면 더 선명해져요 (\(kept)/\(goodFrames)장)" }   // 커버리지를 모를 때만 (LiDAR 없는 기기)
             if furnitureFewViews > 0 {

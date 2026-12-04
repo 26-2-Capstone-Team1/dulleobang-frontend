@@ -17,6 +17,16 @@ struct Room {
     var isMoveIn = false
     /// 서버가 방 구조(벽 또는 범위 상자)를 줬는가. false 면 범위가 임시값이라, 뷰어가 방 메시 크기로 잡아 알려 준다
     var hasGeometry = false
+    /// 가구 목록(objects)이 없는 방 메시에서 뷰어가 찾은 가구 윗면 (바닥에서 그 높이까지의 상자, id "scan-…", 사용자 12.04).
+    /// 내 가구를 얹는 받침과 부딪히는 기존 가구로만 쓴다 (가구 목록 · 라벨 · 가구 빼기에는 없다). 장면을 열 때마다 뷰어가 다시 알려 준다
+    var scanned: [SceneObject] = []
+
+    /// 충돌 판정 · 받침에 쓰는 기존 가구: 가구 목록과 방 메시에서 찾은 가구 윗면
+    var solids: [SceneObject] { objects + scanned }
+    /// id 로 기존 가구 찾기 (방 메시에서 찾은 가구 윗면도)
+    func object(_ id: String) -> SceneObject? {
+        objects.first { $0.objectId == id } ?? scanned.first { $0.objectId == id }
+    }
 
     var width: Double { bboxMax.x - bboxMin.x }
     var depth: Double { bboxMax.z - bboxMin.z }
@@ -120,5 +130,48 @@ struct Room {
             bboxMin = Vec3(x: -2, y: floorY, z: -2); bboxMax = Vec3(x: 2, y: ceilingY, z: 2)
         }
         hasGeometry = g?.boundingBox != nil || !walls.isEmpty
+    }
+}
+
+/// 뷰어가 방 메시에서 찾은 가구 윗면 하나 (viewer.js findScanTops). x · z 는 상자 가운데, yaw 는 Rect2D 와 같은 돌림 (도),
+/// width · depth 는 바닥 크기 (m), top 은 윗면 높이 (방 좌표 y). 상자는 바닥에서 top 까지
+struct ScanSurface: Equatable {
+    static let idPrefix = "scan-"
+    let id: String
+    let x: Double, z: Double, yaw: Double
+    let width: Double, depth: Double
+    let top: Double
+
+    init(id: String, x: Double, z: Double, yaw: Double, width: Double, depth: Double, top: Double) {
+        self.id = id
+        self.x = x
+        self.z = z
+        self.yaw = yaw
+        self.width = width
+        self.depth = depth
+        self.top = top
+    }
+
+    /// 뷰어 이벤트의 상자 하나 ({ id, x, z, yaw, width, depth, top }). id 가 "scan-" 로 시작하지 않거나 크기가 없으면 nil
+    init?(json d: [String: Any]) {
+        func num(_ k: String) -> Double? { (d[k] as? NSNumber)?.doubleValue }
+        guard let id = d["id"] as? String, Self.isScan(id), let x = num("x"), let z = num("z"),
+              let w = num("width"), let dp = num("depth"), let top = num("top"), w > 0, dp > 0 else { return nil }
+        self.init(id: id, x: x, z: z, yaw: num("yaw") ?? 0, width: w, depth: dp, top: top)
+    }
+
+    /// 방 메시에서 찾은 가구 윗면의 id 인가 (장면을 열 때마다 새로 정해져 저장하지 않는다)
+    static func isScan(_ id: String?) -> Bool { id?.hasPrefix(idPrefix) ?? false }
+
+    /// 저장할 받침 id: 방 메시에서 찾은 가구 윗면이면 nil. 높이는 그대로 저장되고, 다시 열면 그 높이의 윗면에 다시 얹힌다
+    static func storable(_ id: String?) -> String? { isScan(id) ? nil : id }
+
+    /// 충돌 판정 · 받침에 쓰는 기존 가구 (바닥 floorY 에서 top 까지의 상자). 윗면이 바닥 1 cm 위보다 낮으면 nil
+    func object(floorY: Double) -> SceneObject? {
+        let h = top - floorY
+        guard h > 0.01 else { return nil }
+        return SceneObject(objectId: id, category: "other", position: Vec3(x: x, y: floorY + h / 2, z: z),
+                           rotation: Rotation(yaw: yaw), dimensions: Dimensions(width: width, height: h, depth: depth),
+                           ownershipType: nil, removable: false)
     }
 }

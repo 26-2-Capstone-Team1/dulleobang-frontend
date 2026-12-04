@@ -1,3 +1,4 @@
+import SceneKit
 import XCTest
 import simd
 @testable import Dulleobang
@@ -1772,4 +1773,266 @@ final class CoverageMapTests: XCTestCase {
         XCTAssertGreaterThan(right.x, 50, "+x 를 볼 때 +z 는 오른쪽")
         XCTAssertEqual(right.y, 50, accuracy: 1e-6)
     }
+}
+
+/// 촬영 사진으로 매물 대표 사진 고르기 (12.04)
+final class CoverPhotoTests: XCTestCase {
+    /// yawDeg 쪽을 pitchDeg 만큼 위로 보는 카메라. portrait = 폰을 세로로 든 방향 (센서 x 축이 세계 아래쪽)
+    private func pose(_ id: Int, yawDeg: Double, pitchDeg: Double = 0, blur: Double = 0.5, floor: Double = 0.1,
+                      portrait: Bool = true) -> PoseRecord {
+        let yaw = yawDeg * .pi / 180, pitch = pitchDeg * .pi / 180
+        let f = SIMD3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))      // 보는 쪽 (카메라 -z)
+        var right = simd_normalize(simd_cross(f, SIMD3<Double>(0, 1, 0)))
+        var up = simd_cross(right, f)
+        if portrait { (right, up) = (-up, right) }
+        let z = -f
+        let T: [[Double]] = [[right.x, up.x, z.x, 0], [right.y, up.y, z.y, 0], [right.z, up.z, z.z, 0], [0, 0, 0, 1]]
+        return PoseRecord(frameId: id, ts: Double(id), T_wc: T, K: .init(fx: 1450, fy: 1450, cx: 960, cy: 720),
+                          width: 1920, height: 1440, tracking: "normal", depth: true, blurPx: blur, floorShare: floor)
+    }
+
+    func testPicksSharpLevelViewsFacingDifferentWays() {
+        var poses = (0..<36).map { pose($0, yawDeg: Double($0 * 10)) }                 // 제자리 한 바퀴, 10° 마다
+        poses.append(pose(100, yawDeg: 5, pitchDeg: -60))                              // 바닥을 내려다봄
+        poses.append(pose(101, yawDeg: 15, blur: 4))                                   // 많이 흔들림
+        poses.append(pose(102, yawDeg: 25, floor: 0.8))                                // 바닥만 가득
+        var depth: [Int: Double] = [:]
+        for i in 0..<36 { depth[i] = i == 9 ? 4.5 : 2.0 }                               // 90° 쪽이 가장 멀리 보인다
+        let c = CoverPhotos.candidates(poses, depthMedian: depth)
+        XCTAssertEqual(c.first?.frameId, 9, "방을 가장 멀리까지 보는 사진이 대표")
+        XCTAssertFalse(c.contains { [100, 101, 102].contains($0.frameId) }, "내려다본 사진, 흔들린 사진, 바닥만 찍힌 사진은 빠진다")
+        let first3 = Array(c.prefix(3))
+        for (i, a) in first3.enumerated() {
+            for b in first3[(i + 1)...] {
+                XCTAssertGreaterThanOrEqual(CoverPhotos.yawGap(a.yawDeg, b.yawDeg), 60 - 1e-6, "서로 다른 방향")
+            }
+        }
+        XCTAssertEqual(c.count, 36, "사람이 찍혀 빠질 때를 위해 나머지도 뒤에 둔다")
+    }
+
+    func testUprightRotationFollowsHowThePhoneWasHeld() {
+        XCTAssertEqual(CoverPhotos.uprightRotation(pose(0, yawDeg: 0, portrait: false).T_wc), 0, "가로로 들면 그대로")
+        XCTAssertEqual(CoverPhotos.uprightRotation(pose(0, yawDeg: 30, portrait: true).T_wc), 90, "세로로 들면 시계 방향 90°")
+        XCTAssertEqual(CoverPhotos.yawGap(170, -170), 20, accuracy: 1e-9)
+    }
+}
+
+/// 촬영 화면의 흰 선 (RoomPlan 이 찾은 벽과 가구) 과 그 막대 도형 (12.04)
+final class ScanOverlayTests: XCTestCase {
+    func testBoxEdgesFollowTheBoxAxes() {
+        var t = simd_float4x4(simd_quatf(angle: .pi / 2, axis: SIMD3(0, 1, 0)))
+        t.columns.3 = SIMD4(1, 0.5, -2, 1)
+        let pts = RoomPlanExport.boxEdges(t, size: SIMD3(2, 1, 0.5))
+        XCTAssertEqual(pts.count, 24)
+        var lengths: [Float] = []
+        for i in stride(from: 0, to: pts.count, by: 2) { lengths.append(simd_length(pts[i + 1] - pts[i])) }
+        XCTAssertEqual(lengths.filter { abs($0 - 2) < 1e-4 }.count, 4)      // 가로
+        XCTAssertEqual(lengths.filter { abs($0 - 1) < 1e-4 }.count, 4)      // 높이
+        XCTAssertEqual(lengths.filter { abs($0 - 0.5) < 1e-4 }.count, 4)    // 깊이
+        let ys = pts.map { $0.y }, zs = pts.map { $0.z }, xs = pts.map { $0.x }
+        XCTAssertEqual(ys.min() ?? -1, 0, accuracy: 1e-4)
+        XCTAssertEqual(ys.max() ?? -1, 1, accuracy: 1e-4)
+        XCTAssertEqual((zs.max() ?? 0) - (zs.min() ?? 0), 2, accuracy: 1e-4)   // 90° 돈 상자의 가로는 월드 z 쪽
+        XCTAssertEqual((xs.max() ?? 0) + (xs.min() ?? 0), 2, accuracy: 1e-4)   // 가운데 x = 1
+    }
+
+    func testWallRectangleIsAClosedLoop() {
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(0, 1.2, -3, 1)
+        let pts = RoomPlanExport.rectangleEdges(t, width: 4, height: 2.4)
+        XCTAssertEqual(pts.count, 8)
+        XCTAssertEqual(pts.map { $0.x }.min() ?? 0, -2, accuracy: 1e-4)
+        XCTAssertEqual(pts.map { $0.x }.max() ?? 0, 2, accuracy: 1e-4)
+        XCTAssertEqual(pts.map { $0.y }.min() ?? -1, 0, accuracy: 1e-4)
+        XCTAssertEqual(pts.map { $0.y }.max() ?? -1, 2.4, accuracy: 1e-4)
+        XCTAssertTrue(pts.allSatisfy { abs($0.z + 3) < 1e-4 })
+        for i in stride(from: 1, to: 7, by: 2) { XCTAssertEqual(pts[i], pts[i + 1]) }    // 변의 끝 = 다음 변의 시작
+        XCTAssertEqual(pts[7], pts[0])
+    }
+
+    func testBarsMakeOneBoxPerSegment() {
+        let pts: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 0, 0), SIMD3(0, 2, 0),
+                                   SIMD3(5, 5, 5), SIMD3(5, 5, 5)]
+        let g = ARCameraView.Coordinator.bars(pts, width: 0.01)
+        XCTAssertEqual(g?.sources(for: .vertex).first?.vectorCount, 16)     // 길이 0 인 선은 건너뛴다
+        XCTAssertEqual(g?.elements.first?.primitiveCount, 24)                // 막대마다 삼각형 12개
+        XCTAssertNil(ARCameraView.Coordinator.bars([], width: 0.01))
+    }
+}
+
+/// 끝내기 전 3D 미리보기 (12.04)
+final class ScanPreviewTests: XCTestCase {
+    func testTrianglesTurnToFaceTheirNormals() {
+        // 바닥 삼각형 둘: 위(+y)를 보는 법선. 하나는 위에서 보아 반시계, 하나는 시계 방향으로 감겨 있다
+        let v: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0, 0, 1), SIMD3(1, 0, 0), SIMD3(1, 0, 1)]
+        let n = [SIMD3<Float>](repeating: SIMD3(0, 1, 0), count: 4)
+        var idx: [UInt32] = [0, 1, 2,   2, 3, 1]
+        ScanPreviewContent.orientTriangles(&idx, vertices: v, normals: n)
+        for t in stride(from: 0, to: idx.count, by: 3) {
+            let a = v[Int(idx[t])], b = v[Int(idx[t + 1])], c = v[Int(idx[t + 2])]
+            XCTAssertGreaterThan(simd_dot(simd_cross(b - a, c - a), SIMD3(0, 1, 0)), 0, "삼각형 \(t / 3) 이 법선 쪽에서 반시계")
+        }
+        XCTAssertEqual(Set(idx), [0, 1, 2, 3])       // 꼭짓점은 그대로
+    }
+
+    func testBoundsUseMeshInWorldThenLines() {
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(10, 0, 0, 1)
+        let mesh = ScanPreviewContent.Mesh(transform: t, vertices: [SIMD3(0, 0, 0), SIMD3(1, 2, 3)],
+                                           normals: [SIMD3(0, 1, 0), SIMD3(0, 1, 0)], indices: [])
+        let withMesh = ScanPreviewContent(meshes: [mesh], path: [SIMD3(-50, 0, 0), SIMD3(-49, 0, 0)])
+        XCTAssertEqual(withMesh.bounds?.min, SIMD3(10, 0, 0))     // 그물이 있으면 그물만 (사진 자리는 넣지 않는다)
+        XCTAssertEqual(withMesh.bounds?.max, SIMD3(11, 2, 3))
+        let pathOnly = ScanPreviewContent(path: [SIMD3(0, 1.4, 0), SIMD3(2, 1.4, -1)])
+        XCTAssertEqual(pathOnly.bounds?.min, SIMD3(0, 1.4, -1))
+        XCTAssertFalse(pathOnly.isEmpty)
+        XCTAssertTrue(ScanPreviewContent().isEmpty)
+        XCTAssertNil(ScanPreviewContent().bounds)
+    }
+}
+
+/// 방 미리보기 영상과 3D 미리 받기 (12.04)
+final class RoomClipTests: XCTestCase {
+    func testClipStartsAtRestAndCrossfades() {
+        let tl = ClipTimeline(count: 3)
+        let seg = tl.segment, fade = ClipTimeline.fade
+        let first = tl.frame(at: 0)
+        XCTAssertEqual(first.current, 0)
+        XCTAssertEqual(first.currentMove, .rest, "첫 사진은 사진 칸과 같은 모습에서 시작한다")
+        XCTAssertEqual(first.nextOpacity, 0)
+        XCTAssertEqual(tl.frame(at: seg - fade / 2).nextOpacity, 0.5, accuracy: 0.01)
+        XCTAssertEqual(tl.frame(at: seg - fade - 0.01).shown, 0)
+        XCTAssertEqual(tl.frame(at: seg - 0.1).shown, 1)
+        let after = tl.frame(at: seg + 0.01)
+        XCTAssertEqual(after.current, 1)
+        XCTAssertEqual(after.nextOpacity, 0)
+        XCTAssertEqual(tl.frame(at: 3 * seg + 0.1).current, 0, "마지막 사진 다음에는 첫 사진")
+    }
+
+    /// 겹쳐 올라오던 사진이 제 차례가 되어도 움직임이 끊기지 않고, 사진 칸 밖은 드러나지 않는다
+    func testMotionIsContinuousAndStaysInside() {
+        let tl = ClipTimeline(count: 3)
+        let seg = tl.segment
+        for k in 1...4 {
+            let before = tl.frame(at: Double(k) * seg - 0.0001).nextMove
+            let after = tl.frame(at: Double(k) * seg + 0.0001).currentMove
+            XCTAssertEqual(before.scale, after.scale, accuracy: 0.001)
+            XCTAssertEqual(before.x, after.x, accuracy: 0.001)
+            XCTAssertEqual(before.y, after.y, accuracy: 0.001)
+        }
+        for t in stride(from: 0.0, to: 5 * seg, by: 0.05) {
+            let f = tl.frame(at: t)
+            for m in [f.currentMove, f.nextMove] {
+                XCTAssertGreaterThanOrEqual(m.scale, 1)
+                XCTAssertLessThanOrEqual(m.scale, 1.2)
+                XCTAssertLessThanOrEqual(abs(m.x), 1)
+                XCTAssertLessThanOrEqual(abs(m.y), 1)
+            }
+        }
+    }
+
+    func testStillClipOnlyCrossfades() {
+        let tl = ClipTimeline(count: 2, still: true)
+        XCTAssertEqual(tl.frame(at: 1.7).currentMove, .rest)
+        XCTAssertEqual(tl.frame(at: tl.segment - 0.2).nextMove, .rest)
+        XCTAssertGreaterThan(tl.segment, ClipTimeline(count: 2).segment)
+    }
+
+    func testBarsFillInOrder() {
+        let tl = ClipTimeline(count: 3)
+        let b = tl.bars(at: tl.segment * 1.5)
+        XCTAssertEqual(b[0], 1)
+        XCTAssertEqual(b[1], 0.5, accuracy: 0.001)
+        XCTAssertEqual(b[2], 0)
+        XCTAssertEqual(tl.bars(at: tl.segment * 3.25)[0], 0.25, accuracy: 0.001, "한 바퀴를 돌면 다시 비운다")
+    }
+
+    /// 상세 화면이 받는 중에 뷰어가 같은 파일을 찾으면 한 번만 받고, 진행률은 둘 다 받는다
+    func testSharedDownloadRunsOnce() async throws {
+        let downloads = SharedDownloads(graceSeconds: 0.1)
+        let runs = ClipTestCounter(), heard = ClipTestCounter()
+        let work: @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void = { report in
+            await runs.add()
+            try await Task.sleep(for: .milliseconds(150))
+            report(0.5)
+            try await Task.sleep(for: .milliseconds(150))
+            report(1)
+        }
+        async let first: Void = downloads.run("room.glb", progress: { _ in Task { await heard.add() } }, work: work)
+        try await Task.sleep(for: .milliseconds(50))
+        async let second: Void = downloads.run("room.glb", progress: { _ in Task { await heard.add() } }, work: work)
+        try await first
+        try await second
+        let runCount = await runs.value
+        XCTAssertEqual(runCount, 1)
+        try await Task.sleep(for: .milliseconds(100))
+        let heardCount = await heard.value
+        XCTAssertEqual(heardCount, 4, "둘이 0.5, 1 을 다 듣는다")
+        XCTAssertEqual(downloads.activeCount, 0)
+        try await downloads.run("room.glb", work: work)         // 끝난 뒤에는 새로 받는다
+        let again = await runs.value
+        XCTAssertEqual(again, 2)
+    }
+
+    /// 기다리던 쪽이 모두 그만두면 잠깐 뒤 받기를 멈춘다. 그 사이 다른 쪽이 붙으면 멈추지 않는다
+    func testSharedDownloadStopsOnlyWhenNobodyWaits() async throws {
+        let downloads = SharedDownloads(graceSeconds: 0.2)
+        let started = ClipTestCounter(), stopped = ClipTestCounter()
+        let work: @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void = { report in
+            await started.add()
+            do {
+                try await Task.sleep(for: .milliseconds(600))
+            } catch {
+                await stopped.add()
+                throw error
+            }
+            report(1)
+        }
+        let leaving = Task { try await downloads.run("big.ply", work: work) }
+        try await Task.sleep(for: .milliseconds(50))
+        leaving.cancel()                                          // 상세 화면을 떠났다
+        try await Task.sleep(for: .milliseconds(50))
+        try await downloads.run("big.ply", work: work)            // 곧 뷰어가 같은 파일을 찾았다
+        let startedCount = await started.value, stoppedCount = await stopped.value
+        XCTAssertEqual(startedCount, 1, "처음 받던 것에 이어 붙는다")
+        XCTAssertEqual(stoppedCount, 0)
+
+        let alone = Task { try await downloads.run("other.ply", work: work) }
+        try await Task.sleep(for: .milliseconds(50))
+        alone.cancel()
+        try await Task.sleep(for: .milliseconds(400))
+        let stoppedAfter = await stopped.value
+        XCTAssertEqual(stoppedAfter, 1, "아무도 기다리지 않으면 멈춘다")
+        XCTAssertEqual(downloads.activeCount, 0)
+    }
+
+    /// 미리 받는 방 파일은 뷰어가 처음 여는 것과 같다 (폰용 메시, 3DGS, 점 순서)
+    func testPrefetchPicksSameRoomFileAsViewer() throws {
+        func space(_ json: String) throws -> SpaceResponse {
+            try JSONDecoder().decode(SpaceResponse.self, from: Data(json.utf8))
+        }
+        let phone = try space(#"{"meshUri": "/pc.glb", "meshMobileUri": "/phone.glb", "meshFallbackUri": "/big.glb", "3dgsUri": "/s.ply", "objects": []}"#)
+        XCTAssertEqual(SpacePrefetch.roomFile(phone)?.uri, "/phone.glb")
+        XCTAssertEqual(SpacePrefetch.roomFile(phone)?.ext, "glb")
+        let splat = try space(#"{"3dgsUri": "/s.ply", "pointsUri": "/p.ply", "objects": []}"#)
+        XCTAssertEqual(SpacePrefetch.roomFile(splat)?.uri, "/s.ply")
+        XCTAssertEqual(SpacePrefetch.roomFile(splat)?.ext, "ply")
+        XCTAssertEqual(SpacePrefetch.roomFile(try space(#"{"pointsUri": "/p.ply", "objects": []}"#))?.uri, "/p.ply")
+        XCTAssertNil(SpacePrefetch.roomFile(try space(#"{"objects": []}"#)))
+    }
+}
+
+/// 고른 가구 카드의 높이 줄 (12.04): 얹힌 가구는 무엇 위인지, 띄운 가구는 높이
+final class PlacedHeightTextTests: XCTestCase {
+    func testHeightText() {
+        XCTAssertEqual(SpaceViewerModel.heightText(elevation: 0, supportName: nil), "바닥에 놓음")
+        XCTAssertEqual(SpaceViewerModel.heightText(elevation: 0.002, supportName: "침대"), "바닥에 놓음", "바닥 높이면 받침 이름이 남아 있어도 바닥")
+        XCTAssertEqual(SpaceViewerModel.heightText(elevation: 0.9, supportName: "슈퍼싱글 침대"), "슈퍼싱글 침대 위에 얹음")
+        XCTAssertEqual(SpaceViewerModel.heightText(elevation: 1.2, supportName: nil), "바닥에서 120cm 띄움")
+    }
+}
+
+private actor ClipTestCounter {
+    private(set) var value = 0
+    func add() { value += 1 }
 }

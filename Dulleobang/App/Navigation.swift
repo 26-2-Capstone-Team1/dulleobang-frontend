@@ -97,6 +97,55 @@ struct TabStack<Root: View>: View {
 
 enum MainTab: Hashable { case home, browse, chat, my }
 
+/// 앱을 켤 때 첫 화면이 준비됐는지 (시작 화면을 걷는 때). 홈은 첫 매물 목록을 받은 뒤, 로그인 화면은 뜨자마자 알린다
+@MainActor
+final class LaunchGate: ObservableObject {
+    static let shared = LaunchGate()
+    @Published private(set) var ready = false
+    func markReady() { if !ready { ready = true } }
+}
+
+/// 앱을 켤 때 보이는 화면 (12.04). 시스템 시작 화면(Info.plist UILaunchScreen: 흰 바탕 가운데 LaunchLogo)과 같은 그림을 같은 자리,
+/// 같은 크기로 두어 이어져 보이고, 그 아래에 앱 이름, 맨 아래에 불러오는 표시가 나타난다. 첫 화면이 준비되면 걷힌다 (DulleobangApp)
+struct LaunchView: View {
+    static let logoSize: CGFloat = 96                       // LaunchLogo (@3x 288 px) 와 같은 크기
+    static let minSeconds = 0.8
+    static let maxSeconds = 2.5
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Color.white.ignoresSafeArea()
+            Image("LaunchLogo")
+                .resizable()
+                .frame(width: Self.logoSize, height: Self.logoSize)
+                .overlay(alignment: .top) {
+                    Text(AppConfig.shared.brandName)
+                        .font(.title2.weight(.heavy))
+                        .foregroundStyle(DB.ink)
+                        .fixedSize()
+                        .offset(y: Self.logoSize + DB.Space.l)
+                        .opacity(appeared ? 1 : 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()                          // 시스템 시작 화면처럼 화면 전체의 가운데
+            VStack {
+                Spacer()
+                ProgressView()
+                    .tint(DB.sub)
+                    .opacity(appeared ? 1 : 0)
+                    .padding(.bottom, DB.Space.huge)
+            }
+        }
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.4)) { appeared = true }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(AppConfig.shared.brandName), 불러오는 중")
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject private var session: Session
 

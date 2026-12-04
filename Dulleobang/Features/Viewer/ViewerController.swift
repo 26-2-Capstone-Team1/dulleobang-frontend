@@ -17,6 +17,7 @@ enum ViewerEvent {
     case objectShots([String: String])      // 가구마다 방 안에서 비춘 그림 (objectId → data:image/jpeg;base64,…)
     case mode(String)                       // 뷰어에서 두 번 탭으로 1인칭 ↔ 평면을 바꿈 (walk | overview)
     case eye(phase: String, fraction: Double)   // 눈높이 바 위의 손가락 (began · moved · ended, 0 = 아래 ~ 1 = 위)
+    case scanSurfaces([ScanSurface])        // 가구 목록이 없는 방 메시에서 찾은 가구 윗면 (바닥에서 그 높이까지의 상자, 사용자 12.04)
 
     init?(_ body: Any) {
         guard let d = body as? [String: Any], let type = d["type"] as? String else { return nil }
@@ -35,6 +36,7 @@ enum ViewerEvent {
         case "objectShots": self = .objectShots(d["shots"] as? [String: String] ?? [:])
         case "mode": self = .mode(d["mode"] as? String ?? "walk")
         case "eye": self = .eye(phase: d["phase"] as? String ?? "moved", fraction: num("fraction"))
+        case "scanSurfaces": self = .scanSurfaces((d["boxes"] as? [[String: Any]] ?? []).compactMap { ScanSurface(json: $0) })
         case "bounds":
             func vec(_ k: String) -> Vec3? {
                 guard let v = d[k] as? [String: Any],
@@ -57,6 +59,10 @@ final class ViewerController: ObservableObject {
     let webView: WKWebView
     @Published private(set) var isReady = false
     var onEvent: (@MainActor (ViewerEvent) -> Void)?
+    /// 지금 장면의 표 (SpaceViewerModel 이 loadScene 을 보내기 직전에 정한다). 장면 이벤트(loaded · progress · error · meshFailed ·
+    /// bounds · scanSurfaces)에 다른 표가 붙어 오면 앞 장면에서 늦게 온 것이라 버린다: 뷰어가 다음 loadScene 을 돌기 직전에 보낸 앞 장면의 실패를
+    /// 새 장면의 실패로 받지 않게. nil = 거르지 않는다 (파일 미리보기). 표가 없는 이벤트(ready · 가구 · 선택 등)는 그대로 받는다
+    var sceneToken: Int?
 
     private var pending: [String] = []
     private let proxy = ScriptMessageProxy()
@@ -108,6 +114,8 @@ final class ViewerController: ObservableObject {
     }
 
     private func receive(_ body: Any) {
+        if let want = sceneToken, let d = body as? [String: Any],
+           let got = (d["token"] as? NSNumber)?.intValue, got != want { return }     // 앞 장면의 이벤트
         guard let ev = ViewerEvent(body) else { return }
         if case .ready = ev {
             isReady = true

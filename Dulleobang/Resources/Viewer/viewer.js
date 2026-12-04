@@ -260,6 +260,9 @@ function clearRun(ax, az, bx, bz, m) {
 async function loadScene(p) {
   const gen = ++loadGen;
   const stale = () => gen !== loadGen;
+  // 앱이 준 이 장면의 표: 이 장면의 이벤트(진행 · 실패 · 완료 · 범위)에 붙여 돌려준다. 앱은 앞 장면에서 늦게 온 것을 버린다
+  // (stale() 은 다음 loadScene 이 돈 뒤에만 막는다: 그 직전에 보낸 앞 장면의 실패는 앱이 새 장면을 보낸 뒤에 받을 수 있다)
+  const tok = typeof p.token === 'number' ? { token: p.token } : {};
   let cleared;
   sceneClear = new Promise((r) => { cleared = r; });
   try {
@@ -275,14 +278,14 @@ async function loadScene(p) {
     const removed = new Set(p.removed || []), glassList = p.glass || [];
     sceneObjects = new Map(objects.map((o) => [o.objectId, o]));
     removedNow = new Set(removed);
-    const progress = (ev) => { if (ev?.total) post({ type: 'progress', value: ev.loaded / ev.total }); };
+    const progress = (ev) => { if (ev?.total) post({ type: 'progress', value: ev.loaded / ev.total, ...tok }); };
     if (want.kind === 'splat') {
       const GS = await import('@mkkellogg/gaussian-splats-3d');
       // WKWebView 는 cross-origin isolation 이 아니므로 SharedArrayBuffer 를 쓰지 않는다
       const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, dynamicScene: false });
       await viewer.addSplatScene(want.url, {
         showLoadingUI: false, progressiveLoad: false, splatAlphaRemovalThreshold: 5,
-        onProgress: (pct) => post({ type: 'progress', value: (Number(pct) || 0) / 100 }),
+        onProgress: (pct) => post({ type: 'progress', value: (Number(pct) || 0) / 100, ...tok }),
       });
       if (stale()) { try { viewer.dispose?.(); } catch (_) {} return; }
       splat = viewer;
@@ -294,7 +297,7 @@ async function loadScene(p) {
           root = await loadScan(want.url, progress);
         } catch (e) {
           // 방 메시를 못 읽음 (파일이 깨졌거나 너무 커서 메모리가 모자람) → 앱이 점구름(pointsUri)이 있으면 그것으로 다시 연다
-          if (want.kind === 'mesh') { if (!stale()) post({ type: 'meshFailed', message: String(e?.message || e) }); return; }
+          if (want.kind === 'mesh') { if (!stale()) post({ type: 'meshFailed', message: String(e?.message || e), ...tok }); return; }
           throw e;
         }
         if (stale()) { disposeTree(root); return; }
@@ -306,10 +309,11 @@ async function loadScene(p) {
       buildBlockout(objects, removed, glassList);
     }
     if (!(await loadObjectModels(objects, removed, p.objectFrame, stale))) return;
-    if (room.hasGeometry === false) adoptScanBounds();
+    if (room.hasGeometry === false) adoptScanBounds(tok);
     prepareScanMask(objects);
     applyScanMask(scanHiddenIds(removed));
     buildWalkGrid(objects);
+    if (!objects.length) post({ type: 'scanSurfaces', boxes: scanBoxes || [], ...tok });
     fp.passedTwoM = false;
     updatePointSize();
     buildGlass(glassList);
@@ -318,9 +322,9 @@ async function loadScene(p) {
     buildOverlay(objects, removed, glassList);
     setOverlay(overlayOn);
     setMode(mode, true);
-    post({ type: 'loaded' });
+    post({ type: 'loaded', ...tok });
   } catch (e) {
-    if (!stale()) post({ type: 'error', message: '3D 장면 로딩 실패: ' + (e?.message || e) });
+    if (!stale()) post({ type: 'error', message: '3D 장면 로딩 실패: ' + (e?.message || e), ...tok });
   } finally {
     cleared();                                // (일찍 끝나도 기다리는 가구가 멈추지 않게)
   }
@@ -814,8 +818,8 @@ function detectFrame(box, o) {
   return best.se > 0.5 ? 'fit' : best.name;
 }
 
-// 서버가 방 구조(roomGeometry)를 안 줬으면 방 메시의 크기에서 바닥 · 천장 · 범위를 잡고 앱에 알린다
-function adoptScanBounds() {
+// 서버가 방 구조(roomGeometry)를 안 줬으면 방 메시의 크기에서 바닥 · 천장 · 범위를 잡고 앱에 알린다 (tok: 이 장면의 표)
+function adoptScanBounds(tok = {}) {
   const target = scan?.root || (splat ?? null);
   if (!target) return;
   const b = new THREE.Box3().setFromObject(target);
@@ -825,7 +829,7 @@ function adoptScanBounds() {
   room = { ...room, floorY: b.min.y, ceilingY: b.max.y, bboxMin: v(b.min), bboxMax: v(b.max), adopted: true };
   // 이미 놓은 가구는 새 바닥으로 함께 옮긴다: 바닥에서 띄운 높이(앱의 elevation)는 그대로
   if (dy) for (const f of furn.values()) { f.root.position.y += dy; placeFloorMarks(f); }
-  post({ type: 'bounds', min: room.bboxMin, max: room.bboxMax });
+  post({ type: 'bounds', min: room.bboxMin, max: room.bboxMax, ...tok });
 }
 
 // ---------------------------------------------------------------- glass (서버가 LiDAR 로 찾은 투명 유리)
@@ -1227,9 +1231,11 @@ const fp = {
 //       벽선만 쓰면 메시 벽이 벽선보다 안쪽에 있는 곳에서 카메라가 벽 속이나 벽 밖에 설 수 있었다.
 //   가구 상자 안의 면은 벽 · 바닥으로 치지 않는다(가구 사이로 지나다닐 수 있게). 그 뒤 벽까지 거리 지도를 만든다.
 let walkGrid = null;
+let scanBoxes = null;           // 방 메시에서 찾은 가구 윗면 (가구 목록이 없는 장면만, findScanTops). 그 밖의 장면은 null
 
 function buildWalkGrid(objects) {
   walkGrid = null;
+  scanBoxes = null;
   if (!room) return;
   const t0 = performance.now();
   const pad = 0.6;
@@ -1242,19 +1248,23 @@ function buildWalkGrid(objects) {
     const i = Math.floor((x - x0) / C), j = Math.floor((z - z0) / C);
     return i < 0 || j < 0 || i >= nx || j >= nz ? -1 : j * nx + i;
   };
-  const markLine = (ax, az, bx, bz) => {                          // 선분이 지나는 칸을 벽으로
+  const markLine = (ax, az, bx, bz, arr = wall) => {             // 선분이 지나는 칸을 벽으로 (arr: 다른 칸 표에 적을 때)
     const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / (C * 0.5)));
     for (let s = 0; s <= n; s++) {
       const k = cell(ax + (bx - ax) * s / n, az + (bz - az) * s / n);
-      if (k >= 0) wall[k] = 1;
+      if (k >= 0) arr[k] = 1;
     }
   };
   for (const wl of room.walls || []) markLine(wl.from[0], wl.from[1], wl.to[0], wl.to[1]);
   const root = scan?.root;
   let tris = 0;
+  // 가구 목록이 없는 방 메시: 가구 윗면 찾기(findScanTops)에 쓸 칸 표. 칸마다 위를 향한 면의 가장 높은 곳 · 바닥 가까이까지 내려오는 세운 면
+  const tops = !objects.length && root && !root.isPoints ? new Float32Array(nx * nz).fill(NaN) : null;
+  const lowSide = tops ? new Uint8Array(nx * nz) : null;
   if (root && !root.isPoints) {
     const tester = boxTester(objects);
     const fy = room.floorY, lo = fy - 0.3, hi = fy + WALK.step + 0.02, knee = fy + WALK.knee, chest = fy + WALK.chest;
+    const tLo = fy + SCAN_TOP.min, tHi = Math.min(room.ceilingY - SCAN_TOP.ceil, fy + SCAN_TOP.maxH), sLo = fy + SCAN_TOP.low;
     root.updateWorldMatrix(true, true);
     root.traverse((m) => {
       if (!m.isMesh) return;
@@ -1278,11 +1288,15 @@ function buildWalkGrid(objects) {
         if (l < 1e-12) continue;
         const ny = ly / l, cx = (P[0] + P[3] + P[6]) / 3, cy = (P[1] + P[4] + P[7]) / 3, cz = (P[2] + P[5] + P[8]) / 3;
         if (ny > 0.8) {                                          // 위를 향한 면 → 바닥 (단차 25 cm 까지)
+          if (tops && cy >= tLo && cy <= tHi) rasterFloor(P, cy, tops);   // 가구 윗면 후보
           if (cy < lo || cy > hi) continue;
           if (tester.near(cx, cy, cz) && tester.test(cx, cy, cz, [lx / l, ny, lz / l]) >= 0) continue;
           rasterFloor(P, cy);
         } else if (Math.abs(ny) < 0.35) {                       // 세운 면 → 무릎이나 가슴 높이를 지나면 벽
           const ylo = Math.min(P[1], P[4], P[7]), yhi = Math.max(P[1], P[4], P[7]);
+          if (lowSide && ylo <= sLo && yhi >= fy + 0.05) {          // 바닥 가까이까지 내려오는 세운 면 (가구 옆면 · 다리 · 벽)
+            markLine(P[0], P[2], P[3], P[5], lowSide); markLine(P[3], P[5], P[6], P[8], lowSide); markLine(P[6], P[8], P[0], P[2], lowSide);
+          }
           if (!((ylo <= knee && yhi >= knee) || (ylo <= chest && yhi >= chest))) continue;
           if (tester.near(cx, cy, cz) && tester.test(cx, cy, cz, [lx / l, ny, lz / l]) >= 0) continue;
           markLine(P[0], P[2], P[3], P[5]); markLine(P[3], P[5], P[6], P[8]); markLine(P[6], P[8], P[0], P[2]);
@@ -1290,7 +1304,7 @@ function buildWalkGrid(objects) {
       }
     });
   }
-  function rasterFloor(Q, y) {                                   // 삼각형이 덮는 칸의 바닥 높이 (여럿이면 높은 쪽 = 문턱)
+  function rasterFloor(Q, y, arr = floor) {                      // 삼각형이 덮는 칸의 바닥 높이 (여럿이면 높은 쪽 = 문턱)
     const ia = Math.floor((Math.min(Q[0], Q[3], Q[6]) - x0) / C), ib = Math.floor((Math.max(Q[0], Q[3], Q[6]) - x0) / C);
     const ja = Math.floor((Math.min(Q[2], Q[5], Q[8]) - z0) / C), jb = Math.floor((Math.max(Q[2], Q[5], Q[8]) - z0) / C);
     const small = (ib - ia + 1) * (jb - ja + 1) <= 9;
@@ -1304,7 +1318,7 @@ function buildWalkGrid(objects) {
           if (a < -0.02 || b < -0.02 || a + b > 1.02) continue;
         }
         const k = j * nx + i;
-        if (!(floor[k] >= y)) floor[k] = y;
+        if (!(arr[k] >= y)) arr[k] = y;
       }
     }
   }
@@ -1347,7 +1361,94 @@ function buildWalkGrid(objects) {
       dist[k] = v;
     }
   }
+  if (tops) scanBoxes = findScanTops({ x0, z0, C, nx, nz }, tops, lowSide);
   walkGrid = { x0, z0, C, nx, nz, floor, wall, dist, tris, ms: Math.round(performance.now() - t0) };
+}
+
+// ---- 가구 목록이 없는 방 메시의 가구 윗면 (사용자 12.04)
+// 서버가 가구 목록(objects)을 주지 않은 방은 침대 · 책상이 방 메시 안에만 있어서, 내 가구를 그 위에 얹거나(얹기 · 중력) 부딪힘을 볼
+// 수 없었다 (데모 월세 1000/65: 내 가구가 스캔된 침대를 뚫고 지나갔다). buildWalkGrid 가 위를 향한 면을 바닥 위 12 cm 에서 천장 아래
+// 20 cm (바닥 위 2.2 m 까지) 사이에서 칸마다 가장 높은 것으로 모아 두면, 여기서 높이가 6 cm 안으로 이어진 방 안 칸 묶음 중 넓이가
+// 0.12 ~ 6 m² 이고, 둘레 10 cm 안에 바닥 가까이(바닥 위 30 cm 아래)까지 내려오는 세운 면이 있는 것을 고른다 (천장 등처럼 공중에 뜬
+// 면은 뺀다). 상자는 바닥에서 윗면(칸 높이의 가운데 값)까지. 방향은 벽과 나란히 (벽이 없거나 다른 방향이 훨씬 꼭 맞으면 그 방향).
+// 크기는 칸 자리의 2 ~ 98 % 범위 (가장자리의 가는 돌기는 뺀다). 넓은 것부터 12개까지 앱에 알리고(scanSurfaces), 앱이 받침 · 충돌에 쓴다
+const SCAN_TOP = { min: 0.12, ceil: 0.2, maxH: 2.2, join: 0.06, minArea: 0.12, maxArea: 6, low: 0.3, ring: 2, trim: 0.02, max: 12 };
+
+// 벽이 주로 향하는 방향 (라디안, +x 에서 +z 쪽으로 잰 각). 90° 마다 같은 방향으로 보고 길이로 가중해 평균한다. 벽이 없으면 null
+function wallAngle() {
+  let sx = 0, sy = 0;
+  for (const w of room.walls || []) {
+    const dx = w.to[0] - w.from[0], dz = w.to[1] - w.from[1], l = Math.hypot(dx, dz), t = Math.atan2(dz, dx);
+    sx += l * Math.cos(4 * t); sy += l * Math.sin(4 * t);
+  }
+  return Math.hypot(sx, sy) > 1e-6 ? Math.atan2(sy, sx) / 4 : null;
+}
+
+function findScanTops(g, tops, lowSide) {
+  const { x0, z0, C, nx, nz } = g, n = nx * nz, fy = room.floorY;
+  const ok = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    if (!(tops[k] >= fy)) continue;                               // 윗면 없음 (NaN)
+    const x = x0 + (k % nx + 0.5) * C, z = z0 + (Math.floor(k / nx) + 0.5) * C;
+    if (insideDist(x, z) >= 0 && !offRoom(x, z)) ok[k] = 1;      // 방 안만 (벽 너머 · 창밖은 뺀다)
+  }
+  const comp = new Int32Array(n).fill(-1), phi0 = wallAngle(), found = [];
+  for (let k0 = 0; k0 < n; k0++) {
+    if (!ok[k0] || comp[k0] >= 0) continue;
+    const cells = [k0];
+    comp[k0] = k0;
+    for (let h = 0; h < cells.length; h++) {                       // 높이가 6 cm 안으로 이어진 칸 (대각선 포함)
+      const k = cells[h], i = k % nx, j = (k - i) / nx;
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          const ii = i + di, jj = j + dj;
+          if ((!di && !dj) || ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+          const q = jj * nx + ii;
+          if (ok[q] && comp[q] < 0 && Math.abs(tops[q] - tops[k]) <= SCAN_TOP.join) { comp[q] = k0; cells.push(q); }
+        }
+      }
+    }
+    const area = cells.length * C * C;
+    if (area < SCAN_TOP.minArea || area > SCAN_TOP.maxArea) continue;
+    // 둘레 10 cm 안에 바닥 가까이까지 내려오는 세운 면 (가구 옆면 · 다리 · 붙은 벽). 없으면 공중에 뜬 면이다 (천장 등)
+    let grounded = false;
+    const R = SCAN_TOP.ring;
+    for (let h = 0; h < cells.length && !grounded; h++) {
+      const k = cells[h], i = k % nx, j = (k - i) / nx;
+      for (let dj = -R; dj <= R && !grounded; dj++) {
+        for (let di = -R; di <= R; di++) {
+          const ii = i + di, jj = j + dj;
+          if (ii >= 0 && jj >= 0 && ii < nx && jj < nz && lowSide[jj * nx + ii]) { grounded = true; break; }
+        }
+      }
+    }
+    if (!grounded) continue;
+    const hs = cells.map((k) => tops[k]).sort((a, b) => a - b), top = hs[hs.length >> 1];
+    const xs = cells.map((k) => x0 + (k % nx + 0.5) * C), zs = cells.map((k) => z0 + (Math.floor(k / nx) + 0.5) * C);
+    const span = (phi, trim) => {                                  // phi 방향으로 돌려 잰 범위 (p: phi 방향, q: 그 직각)
+      const c = Math.cos(phi), s = Math.sin(phi), m = cells.length, p = new Float64Array(m), q = new Float64Array(m);
+      for (let e = 0; e < m; e++) { p[e] = xs[e] * c + zs[e] * s; q[e] = -xs[e] * s + zs[e] * c; }
+      p.sort(); q.sort();
+      const a = Math.floor(trim * (m - 1)), b = m - 1 - a;
+      const r = { phi, p0: p[a] - C / 2, p1: p[b] + C / 2, q0: q[a] - C / 2, q1: q[b] + C / 2 };
+      r.area = (r.p1 - r.p0) * (r.q1 - r.q0);
+      return r;
+    };
+    let best = span(0, 0);
+    for (let d = 3; d < 90; d += 3) {
+      const r = span(d * D2R, 0);
+      if (r.area < best.area) best = r;
+    }
+    const phi = phi0 != null && span(phi0, 0).area <= best.area * 1.1 ? phi0 : best.phi;
+    const r = span(phi, cells.length >= 50 ? SCAN_TOP.trim : 0);
+    const c = Math.cos(phi), s = Math.sin(phi), cp = (r.p0 + r.p1) / 2, cq = (r.q0 + r.q1) / 2;
+    const mm = (v) => Math.round(v * 1000) / 1000;
+    // yaw: 앱(Rect2D)과 같은 돌림 (로컬 x 축 = (cos yaw, -sin yaw) = phi 방향)
+    found.push({ x: mm(cp * c - cq * s), z: mm(cp * s + cq * c), yaw: Math.round(-phi / D2R * 10) / 10,
+                 width: mm(r.p1 - r.p0), depth: mm(r.q1 - r.q0), top: mm(top), area });
+  }
+  found.sort((a, b) => b.area - a.area);
+  return found.slice(0, SCAN_TOP.max).map(({ area, ...b }, i) => ({ id: 'scan-' + (i + 1), ...b }));
 }
 
 function gridIndex(x, z) {
@@ -1500,12 +1601,21 @@ function resetView() { setMode(mode, true); }
 
 // ---- 평면: 카메라가 방 밖으로 나가지 않게 (사용자 12.03)
 // 카메라는 늘 방 안(윤곽과 벽선에서 15 cm 안쪽) 위에 있고, 돌리는 중심에서 카메라 쪽으로 곧게 가도 벽선을 넘지 않는다.
-// 위에서 내려다보다가 다가가면 방 안으로 내려온다. 돌리거나 기울여 밖으로 나가려 하면 같은 거리에서 위로 세운다.
-// 바닥 30 cm 밑으로는 내려가지 않는다. 돌리는 중심은 방 안 바닥(벽에서 20 cm 안쪽)이고, 두 손가락으로 밀면 벽을 따라 미끄러진다.
+// 기울여 옆에서 보려다 벽에 막히면 같은 각도 그대로 돌리는 중심 쪽으로 다가와 방 안에서 옆으로 본다 (사용자 12.04: 예전에는 같은
+// 거리에서 위로 세워서 옆에서 볼 수 없었다). 벌리거나 오므려 고른 거리는 기억했다가, 다시 세워 벽에서 멀어지면 천천히 되돌린다.
+// 다가오다 1 m 안으로 들어오면 그때는 1 m 를 지키며 위로 세운다. 바닥 1 m 밑으로는 내려가지 않는다 (끝까지 기울여도 바닥에 붙어
+// 가구 밑과 바닥의 잡동사니만 보이지 않게, 12.04 휴대폰에서 봄).
+// 돌리는 중심은 방 안 바닥(벽에서 20 cm 안쪽)이고, 두 손가락으로 밀면 벽을 따라 미끄러진다.
 // 카메라가 천장 높이 근처나 그보다 위면 천장을 잘라 낸다 (updateCeilingCut)
-const ORBIT = { inset: 0.2, wall: 0.15, floor: 0.3 };
+const ORBIT = { inset: 0.2, wall: 0.15, floor: 1.0, near: 1.0 };
+// 카메라가 가구 상자 안에 들어가지 않게 그 상자 위로 올려 내려다본다 (사용자 12.04: 높이 띄운 침대 상자 속으로 들어가 분홍 조각만
+// 보였다). 상자: 내가 놓은 가구 · 방에 남은 기존 가구(가구 목록) · 방 메시에서 찾은 가구 윗면(scanBoxes). 상자 둘레 12 cm 안에서는
+// 윗면 30 cm 위로, 그 밖에서는 멀어질수록 1 m 에 1.5 m 씩 낮아지는 경사를 따라 미리 올라간다 (한 번에 튀어 오르지 않게).
+// 띄운 가구 밑(밑면 12 cm 아래)으로는 그대로 지나간다
+const CAM_BOX = { side: 0.12, over: 0.3, slope: 1.5 };
 const _orbitOff = new THREE.Vector3(), _orbitLast = new THREE.Vector3();
 let orbitRoom = null;                    // _orbitLast 를 잡은 방. 방이 바뀌거나 평면을 새로 열면 null
+let orbitWantR = 0, orbitSetR = -1;      // 사용자가 고른 거리, 지난 프레임에 둔 거리 (둘이 다르면 사용자가 거리를 바꾼 것)
 // 평면에서 돌리는 중심의 첫 자리. 방 범위 가운데가 방 안이 아니면(L자 방의 꺾인 곳 등) 가운데에서 가장 가까운 방 안 자리
 function orbitHome() {
   const c = roomCenter(), need = ORBIT.inset + 0.05;
@@ -1535,11 +1645,36 @@ function slideTarget(ax, az, bx, bz) {
   }
   return [x, z];
 }
+// (x, y, z) 의 카메라가 가구 상자들을 피하려면 올라가야 할 높이 (가장 높은 것). 올라갈 필요가 없으면 -Infinity
+function boxTopAt(x, y, z) {
+  let need = -Infinity;
+  const test = (cx, cz, yaw, hx, hz, y0, y1) => {
+    const top = y1 + CAM_BOX.over;
+    if (y < y0 - CAM_BOX.side || y >= top) return;
+    const dx = x - cx, dz = z - cz, c = Math.cos(yaw), s = Math.sin(yaw);
+    const ex = Math.abs(c * dx - s * dz) - hx - CAM_BOX.side, ez = Math.abs(s * dx + c * dz) - hz - CAM_BOX.side;
+    const h = top - Math.hypot(Math.max(0, ex), Math.max(0, ez)) * CAM_BOX.slope;   // 상자(+12 cm)에서 멀어진 만큼 낮게
+    if (h > y) need = Math.max(need, h);
+  };
+  for (const f of furn.values()) {
+    const p = f.root.position, d = f.dims;
+    test(p.x, p.z, f.root.rotation.y, d.width / 2, d.depth / 2, p.y, p.y + d.height);
+  }
+  for (const o of sceneObjects.values()) {
+    if (removedNow.has(o.objectId)) continue;
+    const d = o.dimensions;
+    test(o.position.x, o.position.z, (o.rotation?.yaw ?? 0) * D2R, d.width / 2, d.depth / 2,
+         o.position.y - d.height / 2, o.position.y + d.height / 2);
+  }
+  for (const b of scanBoxes || []) test(b.x, b.z, b.yaw * D2R, b.width / 2, b.depth / 2, room.floorY, b.top);
+  return need;
+}
 function keepOrbitInRoom() {
   const t = controls.target;
   let tx = t.x, tz = t.z;
   if (orbitRoom !== room) {
     if (roomClear(tx, tz) < ORBIT.inset) { const h = orbitHome(); tx = h.x; tz = h.z; }
+    orbitSetR = -1;                                    // 고른 거리도 새로 잰다
   } else if (tx !== _orbitLast.x || tz !== _orbitLast.z) {
     [tx, tz] = slideTarget(_orbitLast.x, _orbitLast.z, tx, tz);
   }
@@ -1549,17 +1684,38 @@ function keepOrbitInRoom() {
     camera.position.x += dx; camera.position.y += dy; camera.position.z += dz;
   }
   _orbitLast.copy(t); orbitRoom = room;
-  const off = _orbitOff.copy(camera.position).sub(t), r = off.length(), hl = Math.hypot(off.x, off.z);
-  let nh = hl > 1e-6 ? hl * clearRun(t.x, t.z, t.x + off.x, t.z + off.z, ORBIT.wall) : hl;   // 같은 방향에서 방 안에 드는 가장 먼 수평 거리
-  let ny = Math.sqrt(Math.max(0, r * r - nh * nh));                    // 거리는 그대로 두고 위로 세운다
+  const off = _orbitOff.copy(camera.position).sub(t), r = off.length();
+  if (r < 1e-6) return;
+  if (orbitSetR < 0 || Math.abs(r - orbitSetR) > 1e-3) orbitWantR = r;   // 사용자가 거리를 바꿨다 (또는 처음)
+  const ux = off.x / r, uy = off.y / r, uz = off.z / r, uh = Math.hypot(ux, uz), want = orbitWantR;
+  // 같은 각도로 고른 거리만큼 갔을 때 수평으로 벽선을 넘지 않는 몫
+  const f = uh > 1e-6 ? clearRun(t.x, t.z, t.x + ux * want, t.z + uz * want, ORBIT.wall) : 1;
+  const keep = Math.min(want, ORBIT.near);
+  let nr = want * f, nh, ny;
+  if (nr >= keep) {                                    // 같은 각도로 방 안에 드는 데까지 (멀어질 때는 천천히)
+    if (nr > r) nr = Math.min(nr, r + Math.max(0.03, (nr - r) * 0.25));
+    nh = uh * nr; ny = uy * nr;
+  } else {                                             // 벽에 너무 붙는다: keep 거리를 지키며 위로 세운다
+    nr = keep;
+    nh = Math.min(uh * want * f, nr);
+    ny = Math.sqrt(Math.max(0, nr * nr - nh * nh));
+  }
   const minY = room.floorY + ORBIT.floor - t.y;
-  if (ny < minY) { ny = Math.min(r, minY); nh = Math.min(nh, Math.sqrt(Math.max(0, r * r - ny * ny))); }
-  if (Math.abs(nh - hl) > 1e-5 || Math.abs(ny - off.y) > 1e-5) {
-    const k = hl > 1e-6 ? nh / hl : 0;
-    off.set(off.x * k, ny, off.z * k);
+  if (ny < minY) ny = minY;                            // 바닥 1 m 밑으로는 내려가지 않는다
+  // 가구 상자 쪽이면 그 자리에서 곧게 위로 (CAM_BOX). 올린 높이에서 다른 상자(위에 얹힌 가구)에 걸리면 한 번 더
+  for (let pass = 0; pass < 3; pass++) {
+    const k0 = uh > 1e-6 ? nh / uh : 0, need = boxTopAt(t.x + ux * k0, t.y + ny, t.z + uz * k0) - t.y;
+    if (!(need > ny + 1e-6)) break;
+    ny = need;
+  }
+  const k = uh > 1e-6 ? nh / uh : 0;
+  const nx = ux * k, nz = uz * k;
+  if (Math.abs(nx - off.x) > 1e-5 || Math.abs(ny - off.y) > 1e-5 || Math.abs(nz - off.z) > 1e-5) {
+    off.set(nx, ny, nz);
     camera.position.copy(t).add(off);
     camera.lookAt(t);
   }
+  orbitSetR = off.length();
 }
 function updateCeilingCut() {
   const cut = room && mode !== 'walk' && camera.position.y > room.ceilingY - 0.3 ? room.ceilingY - 0.12 : 1e6;
@@ -2063,11 +2219,9 @@ async function addFurniture(f) {
     shadow.raycast = () => {};
     stem.raycast = () => {};
     root.add(pad, lines, lb, shadow, stem);
-    // 띄운 높이는 천장 아래로 (불러오는 사이 뷰어가 방 메시에서 바닥 · 천장을 다시 잡았을 수 있다; 앱도 같은 식으로 맞춘다)
-    // (방 구조가 없는 매물에서 아직 방 메시로 천장을 못 잡았으면 어림 천장이라 깎지 않는다: 앱이 .bounds 때 맞춘다)
-    const guessCeil = !room || (room.hasGeometry === false && !room.adopted);
-    const maxLift = guessCeil ? Infinity : Math.max(0, room.ceilingY - room.floorY - f.dims.height);
-    root.position.set(f.x, (room ? room.floorY : 0) + Math.min(Math.max(0, f.elevation || 0), maxLift), f.z);
+    // 띄운 높이는 앱이 정한 그대로 (setFurnitureTransform 과 같다). 받침 없는 가구는 앱이 천장 아래로 맞춰 보내고
+    // (clampElevation · .bounds), 받침 위의 가구는 천장을 넘어도 받침 위에 둔다: 여기서 깎으면 앱과 달리 받침 속에 그려진다
+    root.position.set(f.x, (room ? room.floorY : 0) + Math.max(0, f.elevation || 0), f.z);
     root.rotation.y = (f.yaw || 0) * D2R;
     furnGroup.add(root);
     furn.set(f.id, { root, pad, lines, label: lb, dims: f.dims, shadow, stem });
@@ -2416,7 +2570,7 @@ window.DV = {
   // 시험용: 1인칭 상태 · 격자
   walkInfo: () => ({ mode, pos: { x: walk.pos.x, y: walk.pos.y, z: walk.pos.z }, yaw: walk.yaw, pitch: walk.pitch, fov: camera.fov,
                      eye: fp.eye, eyeTarget: fp.eyeTarget, foot: fp.foot, target: fp.target, scheme: fp.scheme,
-                     stick: !!fp.stick, wallDist: gridDist(walk.pos.x, walk.pos.z), pixelRatio: renderer.getPixelRatio(),
+                     stick: !!fp.stick, wallDist: gridDist(walk.pos.x, walk.pos.z), pixelRatio: renderer.getPixelRatio(), scanBoxes,
                      grid: walkGrid && { nx: walkGrid.nx, nz: walkGrid.nz, cell: walkGrid.C, tris: walkGrid.tris, ms: walkGrid.ms,
                                          walls: walkGrid.wall.reduce((a, v) => a + v, 0) } }),
   debugInfo: () => {

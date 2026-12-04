@@ -259,4 +259,60 @@ final class CollisionCheckerTests: XCTestCase {
         let old = #"{ "furnitureId": "a", "position": {"x":0,"y":0,"z":0}, "rotation": {"yaw":0} }"#
         XCTAssertNil(try JSONDecoder().decode(Placement.self, from: Data(old.utf8)).supportedBy)
     }
+
+    // MARK: - 방 메시에서 찾은 가구 윗면 (가구 목록이 없는 촬영 방, 12.04)
+
+    /// 뷰어가 알려 준 상자는 바닥에서 윗면까지의 기존 가구가 된다. 저장할 받침 id 에서는 빠지고, JSON 은 id 가 scan- 인 것만 받는다
+    func testScanSurfaceObjectAndIds() {
+        let o = ScanSurface(id: "scan-1", x: 0.5, z: -0.5, yaw: 30, width: 1.2, depth: 2.0, top: 0.52).object(floorY: 0)
+        XCTAssertEqual(o?.objectId, "scan-1")
+        XCTAssertEqual(o?.position.y ?? 0, 0.26, accuracy: 1e-9)
+        XCTAssertEqual(o?.dimensions.height ?? 0, 0.52, accuracy: 1e-9)
+        XCTAssertEqual(o?.rotation.yaw, 30)
+        XCTAssertEqual(o?.canRemove, false)
+        XCTAssertNil(ScanSurface(id: "scan-2", x: 0, z: 0, yaw: 0, width: 1, depth: 1, top: 0.005).object(floorY: 0))
+        XCTAssertTrue(ScanSurface.isScan("scan-3"))
+        XCTAssertFalse(ScanSurface.isScan("desk"))
+        XCTAssertFalse(ScanSurface.isScan(nil))
+        XCTAssertNil(ScanSurface.storable("scan-1"))
+        XCTAssertEqual(ScanSurface.storable("desk"), "desk")
+        XCTAssertNil(ScanSurface.storable(nil))
+        XCTAssertEqual(ScanSurface(json: ["id": "scan-1", "x": 1.172, "z": -0.855, "yaw": -31.2, "width": 1.23, "depth": 2.044, "top": -0.934]),
+                       ScanSurface(id: "scan-1", x: 1.172, z: -0.855, yaw: -31.2, width: 1.23, depth: 2.044, top: -0.934))
+        XCTAssertNil(ScanSurface(json: ["id": "o1", "x": 0.0, "z": 0.0, "width": 1.0, "depth": 1.0, "top": 0.5]))
+        XCTAssertNil(ScanSurface(json: ["id": "scan-1", "x": 0.0, "z": 0.0, "width": 0.0, "depth": 1.0, "top": 0.5]))
+    }
+
+    /// 뷰어 이벤트: 상자 목록을 읽고 모자란 상자는 버린다
+    func testViewerEventScanSurfaces() {
+        let boxes: [[String: Any]] = [
+            ["id": "scan-1", "x": 1.0, "z": 2.0, "yaw": 10.0, "width": 1.2, "depth": 2.0, "top": 0.5],
+            ["id": "scan-2", "x": 0.0],
+        ]
+        let body: [String: Any] = ["type": "scanSurfaces", "token": 3, "boxes": boxes]
+        guard case .scanSurfaces(let list)? = ViewerEvent(body) else { return XCTFail("scanSurfaces 로 읽어야 한다") }
+        XCTAssertEqual(list, [ScanSurface(id: "scan-1", x: 1, z: 2, yaw: 10, width: 1.2, depth: 2, top: 0.5)])
+    }
+
+    /// 스캔된 침대(윗면 0.52 m)는 얹을 받침이고, 바닥에서 겹치면 기존 가구와 부딪힌다. 그 위에 얹은 것은 부딪히지 않는다.
+    /// 가구 자리 찾기도 그 침대를 피한다
+    func testScannedSurfaceSupportsAndBlocks() {
+        var r = room()
+        guard let bedTop = ScanSurface(id: "scan-1", x: 0.5, z: 0, yaw: 0, width: 1.2, depth: 2.0, top: 0.52).object(floorY: 0) else {
+            return XCTFail("상자가 있어야 한다")
+        }
+        r.scanned = [bedTop]
+        XCTAssertEqual(r.object("scan-1")?.objectId, "scan-1")
+        XCTAssertNil(room().object("scan-1"))
+        let lamp = Rect2D(cx: 0.5, cz: 0.3, hx: 0.15, hz: 0.15, yawDeg: 0)
+        XCTAssertEqual(CollisionChecker.supports(lamp, height: 0.4, room: r), [CollisionChecker.Support(top: 0.52, id: "scan-1")])
+        XCTAssertEqual(CollisionChecker.check(lamp, topY: 0.4, room: r, yRange: 0...0.4).map(\.with), ["scan-1"])
+        XCTAssertEqual(CollisionChecker.check(lamp, topY: 0.4, room: r, yRange: 0...0.4).first?.type, "object")
+        XCTAssertTrue(CollisionChecker.check(lamp, topY: 0.92, room: r, yRange: 0.52...0.92).isEmpty)
+        XCTAssertTrue(CollisionChecker.supports(lamp, height: 0.4, room: room()).isEmpty)
+        let desk = Dimensions(width: 1.0, height: 0.75, depth: 0.6)
+        guard let fit = CollisionChecker.autoFit(desk, room: r) else { return XCTFail("책상 자리는 있어야 한다") }
+        XCTAssertEqual(CollisionChecker.overlap(.furniture(x: fit.x, z: fit.z, yaw: fit.yaw, dims: desk),
+                                                .obb(bedTop.position, yaw: 0, dims: bedTop.dimensions)), 0)
+    }
 }

@@ -11,6 +11,7 @@ struct CapturedSpace: Equatable {
     let hasDepth: Bool
     let hasRoomPlan: Bool
     let sizeMB: Double
+    var coverPhotos: [URL] = []    // 촬영 사진에서 고른 방 사진 (매물 등록에서 사진을 고르지 않았으면 매물 사진으로)
 }
 
 /// 촬영 → (RoomPlan 후처리) → 파일 정리 → zip → 업로드 → AI 작업 대기 흐름.
@@ -34,6 +35,7 @@ final class CaptureFlowModel: ObservableObject {
         case share(URL)
         case failed(String)
         case wideShot(WideStep)         // 촬영을 마친 뒤 0.5× 광각으로 가구 사진 (ARSession 은 멈춘 상태)
+        case review(wide: Bool)         // 완료를 누른 뒤 3D 미리보기에서 '더 찍기' 또는 '올리기' (wide = 올릴 때 0.5× 광각 단계를 거침)
     }
 
     @Published var phase: Phase = .ready
@@ -59,6 +61,26 @@ final class CaptureFlowModel: ObservableObject {
         let problem: String             // notWhole
     }
     @Published private(set) var wideBusy = false
+    /// 일시정지 (촬영 화면 가운데 버튼). 사진 저장만 멈추고 ARSession, RoomPlan 은 그대로 돌아 이어 찍어도 좌표계가 같다
+    @Published private(set) var paused = false
+    /// RoomPlan 이 지금까지 찾은 벽으로 잰 넓이 (㎡, 촬영 화면 왼쪽 위 '약 12㎡'). 벽이 셋 미만이면 nil
+    @Published private(set) var areaM2: Double?
+    /// 카메라 화면 가운데 위에 잠깐 띄우는 알림 (새 경고, 가구 전체 사진, 아직 끝낼 수 없을 때). 화면이 seconds 뒤에 지운다
+    struct Flash: Equatable, Identifiable {
+        let id = UUID()
+        let icon: String
+        let text: String
+        var detail: String?
+        var seconds: Double = 3
+    }
+    @Published var flash: Flash?
+    /// 끝내기 전 3D 미리보기에 그릴 것 (phase == .review 동안, 만드는 중이면 nil)
+    @Published private(set) var preview: ScanPreviewContent?
+    /// 시작 전 카메라 화면이 들어왔는지 (위치 추적이 시작됨). 들어오기 전에는 시작 버튼을 막는다. 12.04 녹화: 화면을 열었는데 카메라가
+    /// 8초 동안 까맣고, 그때 시작을 누르자 앱이 멈췄다가 앱을 나갔다 오니 풀렸다
+    @Published private(set) var cameraReady = false
+    /// 카메라가 오래 안 들어옴 (세션을 한 번 다시 돌려도). 화면을 닫았다 다시 열라고 안내한다
+    @Published private(set) var cameraStuck = false
 
     let target: Target
     let session = ARSession()
@@ -68,8 +90,11 @@ final class CaptureFlowModel: ObservableObject {
 
     private var recorder: CaptureRecorder?
     private var work: Task<Void, Never>?
+    private var previewTask: Task<Void, Never>?
+    private var cameraWatch: Task<Void, Never>?
     private var zipDir: URL?
     private let haptics = UINotificationFeedbackGenerator()
+    private let impact = UIImpactFeedbackGenerator(style: .medium)     // 일시정지, 이어 찍기
     private var lastBuzz: [CaptureAlert: Date] = [:]
     private var wideTargets: [WideShotTarget] = []
     private var wideShots: [WideShotsFile.Shot] = []
@@ -80,6 +105,7 @@ final class CaptureFlowModel: ObservableObject {
     private var warnedMissing: Set<String> = []              // 끝낼 때 "전체 사진이 없는 가구" 로 이미 물어본 가구 (같은 가구를 또 묻지 않는다)
     private var warnedCeiling = false                        // 끝낼 때 "천장이 덜 찍혔어요" 를 이미 물어봤는지 (한 번만)
     private var warnedCoverage = false                       // 끝낼 때 "덜 찍힌 곳이 있어요" 를 이미 물어봤는지 (한 번만)
+    private var lastTip: [String: Date] = [:]                // RoomPlan 안내를 마지막으로 띄운 때 (같은 안내는 tipRepeatS 에 한 번)
 
     var kind: CaptureKind {
         switch target {
@@ -89,7 +115,32 @@ final class CaptureFlowModel: ObservableObject {
         }
     }
 
-    private var minFrames: Int { kind == .room ? 80 : 30 }      // 초당 약 5장 저장 기준 (방 약 16초 · 가구 약 6초)
+    /// 같은 경고가 이어질 때 가운데 위 알림을 다시 띄우는 간격 (초)
+    static let alertRepeatS = 8.0
+    /// RoomPlan 의 같은 안내('천천히 움직여 주세요' 등)를 다시 띄우는 가장 짧은 간격 (초)
+    static let tipRepeatS = 6.0
+    /// 시작 전 카메라가 이만큼 (초) 안 들어오면 세션을 한 번 다시 돌리고, cameraStuckS 가 지나면 다시 열라고 안내한다
+    static let cameraRestartS = 3.0
+    static let cameraStuckS = 7.0
+
+    /// 카메라 화면의 파란 덮개(아직 안 찍힌 곳)와 흰 그물, 흰 선을 보이는지. RoomPlan 방 촬영 중과 끝내는 동안
+    var showsScanCover: Bool {
+        guard useRoomPlan else { return false }
+        switch phase {
+        case .recording, .review, .finishing: return true
+        default: return false
+        }
+    }
+
+    /// 완료를 누른 뒤 3D 미리보기를 보는 중 ('더 찍기' 또는 '올리기' 를 고를 때까지)
+    var isReviewing: Bool {
+        if case .review = phase { return true }
+        return false
+    }
+
+    var minFrames: Int { kind == .room ? 80 : 30 }      // 초당 약 5장 저장 기준 (방 약 16초 · 가구 약 6초)
+    /// 오른쪽 아래 완료 버튼이 켜지는지 (사진이 끝낼 만큼 모임). 바닥, 천장, 가구 같은 나머지 점검은 누른 뒤에 묻는다
+    var canFinish: Bool { phase == .recording && stats.kept >= minFrames }
 
     init(target: Target) {
         self.target = target
@@ -100,23 +151,67 @@ final class CaptureFlowModel: ObservableObject {
         case .localOnly(let kk), .deferred(let kk): k = kk
         }
         useRoomPlan = k == .room && RoomPlanController.isSupported && AppConfig.shared.useRoomPlan
+        if useRoomPlan { roomPlan.attach(session) }              // 카메라 화면과 같은 세션 위의 RoomPlan
     }
 
     func appear() {
-        // RoomPlan 은 시작 버튼을 누를 때 자기 설정으로 세션을 실행한다. 일반 모드는 미리보기를 위해 바로 실행.
-        if !useRoomPlan { ARCameraView.run(session) }
+        // 시작 전에도 카메라가 보이게 세션을 바로 실행한다 (Polycam 처럼). RoomPlan 은 시작 버튼을 누를 때 같은 세션에
+        // 자기 설정으로 다시 실행한다 (여러 방 촬영에서 이미 도는 세션 위에 다음 방을 시작하는 것과 같은 방식).
+        // 그 뒤 LiDAR 그물을 더해 다시 돌리므로 (RoomPlanController.addMeshAndDepth) 파란 덮개는 촬영을 시작할 때 화면 전체에서 시작한다
+        ARCameraView.run(session)
+        watchCamera()
+        UIApplication.shared.isIdleTimerDisabled = true            // 촬영 중에는 화면을 만지지 않으므로 화면이 어두워지거나 잠기지 않게
     }
 
     func disappear() {
+        UIApplication.shared.isIdleTimerDisabled = false
         work?.cancel()
+        previewTask?.cancel()
+        cameraWatch?.cancel()
         endWideShots()
         wideCamera.stop()
-        if phase == .recording { recorder?.discard() }
+        if phase == .recording || isReviewing { recorder?.discard() }
         recorder?.stopSampling()
+        if useRoomPlan { roomPlan.cancel() }
         session.pause()
     }
 
+    /// 시작 전: 카메라 화면이 들어올 때까지 지켜본다. 위치 추적이 notAvailable 을 벗어나면 준비됨. 오래 안 들어오면 세션을 한 번 다시
+    /// 돌려 본다 (앱을 나갔다 오면 풀리던 것과 같은 효과)
+    private func watchCamera() {
+        cameraWatch?.cancel()
+        cameraReady = false
+        cameraStuck = false
+        cameraWatch = Task { [weak self] in
+            let started = Date()
+            var restarted = false
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let frame = self.session.currentFrame, Self.cameraIsUp(frame.camera.trackingState) {
+                    self.cameraReady = true
+                    self.cameraStuck = false
+                    return
+                }
+                let waited = Date().timeIntervalSince(started)
+                if waited > Self.cameraRestartS, !restarted {
+                    restarted = true
+                    self.session.pause()
+                    ARCameraView.run(self.session)
+                }
+                self.cameraStuck = waited > Self.cameraStuckS
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    nonisolated static func cameraIsUp(_ state: ARCamera.TrackingState) -> Bool {
+        if case .notAvailable = state { return false }
+        return true
+    }
+
     func start() {
+        guard cameraReady else { return }
+        cameraWatch?.cancel()
         do {
             let r = try CaptureRecorder(session: session, kind: kind)
             r.onStats = { [weak self] s in self?.apply(s) }
@@ -126,12 +221,22 @@ final class CaptureFlowModel: ObservableObject {
             warnedMissing = []
             warnedCeiling = false
             warnedCoverage = false
+            lastTip = [:]
+            paused = false
+            areaM2 = nil
+            flash = nil
+            stats.hint = ""                                     // 첫 통계가 오기 전에 기본 문구('시작 버튼을 눌러')가 잠깐 보이지 않게
             haptics.prepare()
             if useRoomPlan {
                 // 스캔 중 RoomPlan 가구 상자 → 가구 전체 사진 점검
                 roomPlan.onFurniture = { [weak self] boxes in self?.recorder?.updateFurniture(boxes) }
                 roomPlan.onWalls = { [weak self] walls in self?.recorder?.updateSurfaces(walls) }   // 벽 · 바닥 커버리지
+                roomPlan.onArea = { [weak self] area in if let area { self?.areaM2 = area } }   // 왼쪽 위 '약 12㎡'
+                roomPlan.onTip = { [weak self] tip in self?.showRoomPlanTip(tip) }                 // 벽에 가까이, 천천히 등
                 roomPlan.start()
+                // 파란 덮개가 처음 뜰 때 한 번 (덮개가 무엇인지)
+                flash = Flash(icon: "square.grid.3x3.fill", text: "파란 곳을 비춰 주세요",
+                              detail: "비춘 곳은 파란색이 걷히고 흰 그물이 보여요", seconds: 4)
             }
             r.start()
             phase = .recording
@@ -140,8 +245,46 @@ final class CaptureFlowModel: ObservableObject {
         }
     }
 
-    /// 화면 오른쪽 위 손전등 버튼
+    /// 카메라 화면 오른쪽 가운데 손전등 버튼
     func toggleTorch() { recorder?.toggleTorch() }
+
+    /// 가운데 버튼: 촬영 중이면 잠시 멈추고, 멈춘 동안이면 이어서 찍는다
+    func togglePause() { paused ? resume() : pause() }
+
+    func pause() {
+        guard phase == .recording, !paused, let recorder else { return }
+        recorder.pause()
+        paused = true
+        stats.alert = nil                                    // 멈춘 동안에는 경고와 덜 찍힌 곳 안내를 띄우지 않는다
+        stats.coverageGap = nil
+        flash = nil
+        impact.impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: "촬영을 잠시 멈췄어요")
+    }
+
+    func resume() {
+        guard phase == .recording, paused, let recorder else { return }
+        recorder.resume()
+        paused = false
+        impact.impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: "이어서 찍어요")
+    }
+
+    /// 오른쪽 위 경고 아이콘을 누르면 고치는 방법을 다시 띄운다
+    func explain(_ alert: CaptureAlert) {
+        flash = Flash(icon: alert.icon, text: alert.title, detail: alert.detail, seconds: 5)
+    }
+
+    /// RoomPlan 의 촬영 안내 (벽에 가까이, 천천히 등)를 가운데 위 짧은 알림으로 띄운다. 우리 경고나 다른 알림이 떠 있거나 멈춘 동안에는
+    /// 띄우지 않고, 같은 안내는 tipRepeatS 초에 한 번만 띄운다 (RoomCaptureView 를 쓰지 않으므로 이 알림이 RoomPlan 안내를 대신한다)
+    private func showRoomPlanTip(_ tip: RoomPlanController.Tip) {
+        guard phase == .recording, !paused, flash == nil, stats.alert == nil else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastTip[tip.text] ?? .distantPast) > Self.tipRepeatS else { return }
+        lastTip[tip.text] = now
+        flash = Flash(icon: tip.icon, text: tip.text, seconds: 3)
+        UIAccessibility.post(notification: .announcement, argument: tip.text)
+    }
 
     /// 가구 촬영을 목표(한 바퀴 + 위에서 내려다보기) 전에 끝낼 때 묻는 말 (그대로 끝내기 가능)
     nonisolated static func orbitWarning(arcDeg: Int, topShots: Int, config: ObjectOrbitTracker.Config) -> StopWarning {
@@ -161,7 +304,8 @@ final class CaptureFlowModel: ObservableObject {
     func stop(force: Bool = false, wide: Bool = false) {
         guard let recorder, phase == .recording else { return }
         guard recorder.frameCount >= minFrames else {
-            notice = "프레임이 너무 적습니다 (\(recorder.frameCount)/\(minFrames)). 조금 더 촬영해 주세요"
+            flash = Flash(icon: "photo.stack", text: "조금 더 찍어 주세요",
+                          detail: "사진이 \(minFrames)장 모이면 끝낼 수 있어요. 지금 \(recorder.frameCount)장이에요")
             return
         }
         if !force, kind == .furniture, !recorder.orbitDone {
@@ -230,6 +374,49 @@ final class CaptureFlowModel: ObservableObject {
             }
         }
         stopWarning = nil
+        enterReview(recorder, wide: wide)
+    }
+
+    /// 완료 (점검을 다 지난 뒤): 사진 저장을 멈추고 지금까지 찍은 것을 3D 로 보여 준다. '더 찍기' 는 멈춘 자리에서 이어 찍고 '올리기' 는
+    /// 끝내고 파일을 정리해 올린다 (Polycam 의 Extend, Process). ARSession 과 RoomPlan 은 그대로 돌아 이어 찍어도 같은 좌표계다
+    private func enterReview(_ recorder: CaptureRecorder, wide: Bool) {
+        recorder.pause()
+        paused = false
+        flash = nil
+        preview = nil
+        phase = .review(wide: wide)
+        impact.impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: "지금까지 찍은 곳을 3D 로 보여 드려요")
+        let anchors = session.currentFrame?.anchors ?? []
+        let outline = useRoomPlan ? roomPlan.latestOutline : RoomPlanExport.Outline()
+        let path = recorder.cameraPath
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            let content = await Task.detached(priority: .userInitiated) {
+                ScanPreviewContent(meshes: ScanPreviewContent.meshes(from: anchors), outline: outline, path: path)
+            }.value
+            guard !Task.isCancelled, let self, case .review = self.phase else { return }
+            self.preview = content
+        }
+    }
+
+    /// 미리보기에서 '더 찍기': 멈춘 자리에서 이어서 찍는다
+    func continueCapture() {
+        guard isReviewing, let recorder else { return }
+        previewTask?.cancel()
+        preview = nil
+        phase = .recording
+        recorder.resume()
+        impact.impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: "이어서 찍어요")
+    }
+
+    /// 미리보기에서 '올리기' (매물 등록 중이거나 오프라인이면 '끝내기'): 촬영을 끝내고 파일을 정리한다
+    func confirmFinish() {
+        guard case .review(let wide) = phase, let recorder else { return }
+        previewTask?.cancel()
+        preview = nil
+        phase = .finishing(useRoomPlan ? "방 구조를 분석하는 중…" : "파일 정리 중…")
         work = Task { await finish(recorder, wide: wide) }
     }
 
@@ -242,8 +429,16 @@ final class CaptureFlowModel: ObservableObject {
                 haptics.notificationOccurred(alert.isSevere ? .error : .warning)
                 haptics.prepare()
                 UIAccessibility.post(notification: .announcement, argument: alert.title)
+                flash = Flash(icon: alert.icon, text: alert.title, detail: alert.detail, seconds: 4)   // 가운데 위에 한 번 (아이콘은 남는다)
                 lastBuzz[alert] = now
             }
+        }
+        // 같은 경고가 오래 이어지면 8초마다 가운데 위 알림을 다시 띄운다 (진동은 처음에만). 12.04 녹화: '너무 빨라요' 가 52초 동안
+        // 꺼지지 않았는데 알림은 처음 한 번뿐이라 아이콘만 남았다 (Polycam 은 'Slow down' 을 여러 번 띄운다)
+        if phase == .recording, let alert = s.alert, alert == stats.alert, flash == nil,
+           Date().timeIntervalSince(lastBuzz[alert] ?? .distantPast) > Self.alertRepeatS {
+            flash = Flash(icon: alert.icon, text: alert.title, detail: alert.detail, seconds: 4)
+            lastBuzz[alert] = Date()
         }
         if phase == .recording {
             let before = Dictionary(stats.furniture.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
@@ -251,6 +446,7 @@ final class CaptureFlowModel: ObservableObject {
                 haptics.notificationOccurred(.success)
                 haptics.prepare()
                 UIAccessibility.post(notification: .announcement, argument: "\(fresh.label) 전체 사진을 찍었어요")
+                flash = Flash(icon: "checkmark.circle.fill", text: "\(fresh.label) 전체 사진을 찍었어요", seconds: 2.5)
             } else if s.alert == nil, let tip = s.furnitureTip, tip.objectId != stats.furnitureTip?.objectId {
                 UIAccessibility.post(notification: .announcement, argument: tip.title)
             }
@@ -263,8 +459,13 @@ final class CaptureFlowModel: ObservableObject {
         recorder = nil
         stats = CaptureStats()
         stopWarning = nil
+        paused = false
+        areaM2 = nil
+        flash = nil
+        preview = nil
         phase = .ready
-        if !useRoomPlan { ARCameraView.run(session) }
+        ARCameraView.run(session)                                  // 시작 전 카메라 미리보기 (appear 와 같음)
+        watchCamera()
     }
 
     private func finish(_ recorder: CaptureRecorder, wide: Bool = false) async {
@@ -276,6 +477,8 @@ final class CaptureFlowModel: ObservableObject {
                 phase = .finishing("방 구조를 분석하는 중…")
                 roomPlan.onFurniture = nil                      // 가구 점검은 아래 최종 상자로 다시 한다
                 roomPlan.onWalls = nil
+                roomPlan.onArea = nil
+                roomPlan.onTip = nil
                 roomPlan.stop()
                 if let room = await roomPlan.waitForResult() {
                     extras = RoomPlanExport.files(from: room)
@@ -301,6 +504,21 @@ final class CaptureFlowModel: ObservableObject {
                     phase = .finishing("파일 정리 중…")
                 }
             }
+            // 매물 대표 사진 후보 (방 촬영): 흔들리지 않고 서로 다른 방향을 본 방 사진 몇 장. 매물 등록은 사진을 고르지 않았으면
+            // 이것을 넣고, 상세 화면에서는 올린 사람이 '매물 사진 바꾸기' 로 쓴다 (12.04)
+            var covers: [URL] = []
+            if kind == .room {
+                let dest: URL?
+                switch target {
+                case .listing(let id): dest = CoverPhotos.folder(listingId: id)
+                case .deferred: dest = dir.deletingLastPathComponent().appendingPathComponent("covers", isDirectory: true)
+                default: dest = nil
+                }
+                if let dest {
+                    phase = .finishing("매물에 쓸 방 사진 고르는 중…")
+                    covers = await Self.makeCovers(dir, into: dest)
+                }
+            }
             let zip = try await CapturePackager.zip(dir)
             zipDir = dir
 
@@ -314,7 +532,7 @@ final class CaptureFlowModel: ObservableObject {
             case .deferred:
                 phase = .captured(CapturedSpace(captureDir: dir, zipURL: zip, frameCount: recorder.frameCount,
                                                 hasDepth: recorder.hasDepth, hasRoomPlan: !extras.isEmpty,
-                                                sizeMB: CapturePackager.sizeMB(zip)))
+                                                sizeMB: CapturePackager.sizeMB(zip), coverPhotos: covers))
                 return
             case .listing(let id):
                 phase = .uploading(0)
@@ -333,6 +551,11 @@ final class CaptureFlowModel: ObservableObject {
         } catch {
             phase = .failed("업로드하지 못했습니다. \(error.userMessage)\n촬영 파일은 기기에 남아 있어 다시 시도할 수 있습니다.")
         }
+    }
+
+    /// 대표 사진 고르기는 사진 열몇 장을 읽고 사람을 찾느라 1~2초 걸려서 메인 스레드 밖에서 한다
+    nonisolated private static func makeCovers(_ dir: URL, into dest: URL) async -> [URL] {
+        await Task.detached(priority: .userInitiated) { CoverPhotos.prepare(captureDir: dir, into: dest) }.value
     }
 
     private func waitJob(_ jobId: String) async throws {

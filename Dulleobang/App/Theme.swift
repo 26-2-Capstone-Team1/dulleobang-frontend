@@ -47,6 +47,8 @@ enum DB {
     static let toast = Color.black.opacity(0.78)         // 잠깐 뜨는 알림 바탕
     static let nightSub = Color.white.opacity(0.7)       // 어두운 바탕 위 보조 글자, 고르지 않은 칸 글자, 눈높이 바
     static let photoShade = Color.black.opacity(0.3)     // 사진 위아래 그늘 (사진 위 버튼과 칩이 보이게)
+    static let cameraNote = Color.white.opacity(0.94)    // 촬영 화면의 흰 표시와 짧은 알림 바탕 (Polycam 처럼 흰 바탕에 잉크 글자, 12.04)
+    static let scanCover = Color(rgb: 72, 84, 214)       // #4854D6 촬영 화면에서 아직 안 찍힌 곳을 덮는 파랑 (62% 로 덮는다, Polycam 처럼, 12.04)
 
     /// 그림자. 지도, 사진, 3D, 카메라 화면 위에 떠 있는 것에만 쓰고 이 세 값만 쓴다 (`.dbShadow(.card)`)
     struct Shadow {
@@ -544,21 +546,27 @@ struct DemoBadge: View {
 }
 
 /// 사진 위의 3D 표시 (카드, 목록, 지도, 채팅의 사진). 사진 위 글자는 바탕이 있어야 읽혀서 알약 모양을 쓴다.
-/// 사진 밖에서는 StatusLabel("3D 공간") 을 쓴다
+/// 사진 밖에서는 StatusLabel("3D 공간") 을 쓴다. generating = 3D 를 만드는 중 (12.04): 초록 대신 가림막 바탕에 모래시계와
+/// '3D 생성 중' (작은 사진은 compact 로 '생성 중')
 struct ThreeDBadge: View {
+    var generating = false
+    var compact = false
+
     var body: some View {
         HStack(spacing: DB.Space.xxs) {
-            Image(systemName: "cube.fill")
-            Text("3D")
+            Image(systemName: generating ? "hourglass" : "cube.fill")
+            Text(generating ? (compact ? "생성 중" : "3D 생성 중") : "3D")
         }
         .font(.caption2.weight(.bold))
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)          // 사진을 덮지 않게 너무 커지지 않는다
+        .lineLimit(1)
+        .fixedSize()
+        .dynamicTypeSize(...(compact ? DynamicTypeSize.large : DynamicTypeSize.xLarge))   // 사진을 덮지 않게 너무 커지지 않는다
         .foregroundStyle(Color.white)
         .padding(.horizontal, DB.Space.s)
         .padding(.vertical, DB.Space.xxs)
-        .background(DB.accent, in: Capsule())
+        .background(generating ? DB.scrim : DB.accent, in: Capsule())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("3D 공간 있음")
+        .accessibilityLabel(generating ? "3D 생성 중" : "3D 공간 있음")
     }
 }
 
@@ -635,7 +643,9 @@ struct ListingCard: View {
                 .aspectRatio(4 / 3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: DB.Radius.m))
                 .overlay(alignment: .topLeading) {
-                    if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.s) }
+                    if listing.isSpaceReady || listing.isSpaceGenerating {
+                        ThreeDBadge(generating: !listing.isSpaceReady).padding(DB.Space.s)
+                    }
                 }
                 .overlay(alignment: .bottomLeading) {
                     if listing.agent?.isVerified == true { VerifiedBrokerBadge(compact: true).padding(DB.Space.s) }
@@ -670,7 +680,9 @@ struct ListingMiniCard: View {
                 .frame(width: 128, height: 88)
                 .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
                 .overlay(alignment: .topLeading) {
-                    if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.xs) }
+                    if listing.isSpaceReady || listing.isSpaceGenerating {
+                        ThreeDBadge(generating: !listing.isSpaceReady).padding(DB.Space.xs)
+                    }
                 }
                 .padding(.bottom, DB.Space.xs)
             Text(Fmt.price(listing)).font(.footnote.weight(.bold)).foregroundStyle(DB.ink).lineLimit(1)
@@ -694,7 +706,9 @@ struct ListingRow: View {
                         .frame(width: Self.thumb, height: Self.thumb)
                         .clipShape(RoundedRectangle(cornerRadius: DB.Radius.s))
                         .overlay(alignment: .topLeading) {
-                            if listing.isSpaceReady { ThreeDBadge().padding(DB.Space.xs) }
+                            if listing.isSpaceReady || listing.isSpaceGenerating {        // 작은 사진이라 만드는 중은 '생성 중' 만
+                                ThreeDBadge(generating: !listing.isSpaceReady, compact: true).padding(DB.Space.xs)
+                            }
                         }
                     VStack(alignment: .leading, spacing: DB.Space.xs) {
                         HStack(spacing: DB.Space.s) {
@@ -715,14 +729,18 @@ struct ListingRow: View {
     }
 }
 
-/// 3D 처리 상태 배지
+/// 3D 처리 상태 배지 (내 매물)
 struct StatusBadge: View {
     let status: String?
+    init(status: String?) { self.status = status }
+    /// 실서버는 만드는 동안 상태를 NONE 으로 주고 jobId 만 붙여서 매물로 판단한다 (Listing.isSpaceGenerating)
+    init(listing: Listing) { status = listing.isSpaceGenerating ? "RUNNING" : listing.space3DInfo?.status }
+
     var body: some View {
         let style: (text: String, icon: String, color: Color) = {
             switch status ?? "NONE" {
             case "COMPLETED": return ("3D 준비됨", "cube.fill", DB.accentInk)
-            case "QUEUED", "RUNNING": return ("3D 만드는 중", "clock", DB.sub)
+            case "QUEUED", "RUNNING": return ("3D 생성 중", "hourglass", DB.warning)
             case "FAILED": return ("3D 실패", "exclamationmark.triangle.fill", DB.danger)
             default: return ("사진만", "photo", DB.sub)
             }
@@ -912,34 +930,5 @@ struct QuickFilterBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
-    }
-}
-
-/// "내 가구가 들어가는 방 찾기" 바로가기 (홈 · 마이페이지) → 가구로 매물 비교
-struct CompareBanner: View {
-    var title = "내 가구가 들어가는 방만 보기"
-    var subtitle = "내 가구를 3D 매물에 자동으로 놓아 비교해요"
-
-    var body: some View {
-        NavigationLink(value: AppRoute.compare([])) {
-            HStack(spacing: DB.Space.m) {
-                Image(systemName: "sofa")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 40, height: 40)
-                    .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-                VStack(alignment: .leading, spacing: DB.Space.xxs) {
-                    Text(title).font(.subheadline.weight(.bold)).foregroundStyle(DB.ink)
-                    Text(subtitle).font(.caption).foregroundStyle(DB.sub)
-                }
-                Spacer(minLength: DB.Space.xs)
-                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(DB.accentInk)
-            }
-            .padding(DB.Space.m)
-            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-            .overlay(RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.accentLine))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }

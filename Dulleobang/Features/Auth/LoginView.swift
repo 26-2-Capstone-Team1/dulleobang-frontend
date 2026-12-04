@@ -103,6 +103,7 @@ struct LoginView: View {
             .padding(.bottom, DB.Space.xxxl)
         }
         .background(Color.white.ignoresSafeArea())
+        .onAppear { LaunchGate.shared.markReady() }          // 앱을 켰을 때: 로그인 화면이 뜨면 시작 화면을 걷는다
         .sheet(item: $signup) { p in
             DemoSignupSheet(provider: p)
         }

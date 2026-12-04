@@ -36,6 +36,7 @@ struct ListingRegisterView: View {
     @State private var photos: [PickedPhoto] = []
     @State private var selectedOrder: [UUID] = []
     @State private var loadingPhotos = false
+    @State private var photosFromCapture = false     // 사진을 고르지 않아 공간 촬영 사진에서 고른 방 사진을 넣어 둠
 
     // 제출 상태
     @State private var createdId: String?
@@ -198,6 +199,7 @@ struct ListingRegisterView: View {
             CaptureFlowView(target: .deferred(.room), onFinish: {}, onCaptured: { space in
                 captured = space
                 captureUploaded = false
+                useCaptureCovers(space)
             })
         }
         .errorAlert($error)
@@ -556,6 +558,26 @@ struct ListingRegisterView: View {
         if let c = captured { CapturePackager.cleanup(c.captureDir) }
         captured = nil
         captureUploaded = false
+        if photosFromCapture {                                     // 지운 촬영본에서 고른 사진도 뺀다
+            photos = []
+            selectedOrder = []
+            photosFromCapture = false
+            photosUploaded = false
+        }
+    }
+
+    /// 공간을 촬영했는데 고른 사진이 없으면 촬영 사진에서 고른 방 사진을 매물 사진으로 넣어 둔다 (12.04). 앨범에서 고르면 바뀐다
+    private func useCaptureCovers(_ space: CapturedSpace) {
+        guard photos.isEmpty, !space.coverPhotos.isEmpty else { return }
+        let picked: [PickedPhoto] = space.coverPhotos.enumerated().compactMap { i, url in
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+            return PickedPhoto(name: String(format: "room_%02d.jpg", i + 1), data: data, thumb: image.downscaled(maxPixel: 360))
+        }
+        guard !picked.isEmpty else { return }
+        photos = picked
+        selectedOrder = picked.map(\.id)
+        photosFromCapture = true
+        photosUploaded = false
     }
 
     // MARK: - 이미지 선택
@@ -563,6 +585,9 @@ struct ListingRegisterView: View {
     @ViewBuilder private var imagePanel: some View {
         VStack(alignment: .leading, spacing: DB.Space.xs) {
             tip("방 전체가 보이는 사진을 먼저 골라 주세요. 고른 순서대로 상세 화면에 보여요.")
+            if photosFromCapture {
+                tip("공간 촬영 사진 중 방이 잘 보이는 \(photos.count)장을 골라 넣었어요. 다른 사진을 쓰려면 이미지를 다시 고르세요.")
+            }
         }
         PhotosPicker(selection: $pickerItems, maxSelectionCount: AppConfig.shared.maxListingPhotos,
                      selectionBehavior: .ordered, matching: .images) {
@@ -661,6 +686,7 @@ struct ListingRegisterView: View {
         photos = out
         selectedOrder = out.map(\.id)
         photosUploaded = false
+        photosFromCapture = false
     }
 
     // MARK: - 공통 조각
