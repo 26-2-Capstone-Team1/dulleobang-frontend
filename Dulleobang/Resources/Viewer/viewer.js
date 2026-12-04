@@ -1505,10 +1505,11 @@ function resetView() { setMode(mode, true); }
 // 카메라는 늘 방 안(윤곽과 벽선에서 15 cm 안쪽) 위에 있고, 돌리는 중심에서 카메라 쪽으로 곧게 가도 벽선을 넘지 않는다.
 // 기울여 옆에서 보려다 벽에 막히면 같은 각도 그대로 돌리는 중심 쪽으로 다가와 방 안에서 옆으로 본다 (사용자 12.04: 예전에는 같은
 // 거리에서 위로 세워서 옆에서 볼 수 없었다). 벌리거나 오므려 고른 거리는 기억했다가, 다시 세워 벽에서 멀어지면 천천히 되돌린다.
-// 다가오다 1 m 안으로 들어오면 그때는 1 m 를 지키며 위로 세운다. 바닥 30 cm 밑으로는 내려가지 않는다.
+// 다가오다 1 m 안으로 들어오면 그때는 1 m 를 지키며 위로 세운다. 바닥 1 m 밑으로는 내려가지 않는다 (끝까지 기울여도 바닥에 붙어
+// 가구 밑과 바닥의 잡동사니만 보이지 않게, 12.04 휴대폰에서 봄).
 // 돌리는 중심은 방 안 바닥(벽에서 20 cm 안쪽)이고, 두 손가락으로 밀면 벽을 따라 미끄러진다.
 // 카메라가 천장 높이 근처나 그보다 위면 천장을 잘라 낸다 (updateCeilingCut)
-const ORBIT = { inset: 0.2, wall: 0.15, floor: 0.3, near: 1.0 };
+const ORBIT = { inset: 0.2, wall: 0.15, floor: 1.0, near: 1.0 };
 const _orbitOff = new THREE.Vector3(), _orbitLast = new THREE.Vector3();
 let orbitRoom = null;                    // _orbitLast 를 잡은 방. 방이 바뀌거나 평면을 새로 열면 null
 let orbitWantR = 0, orbitSetR = -1;      // 사용자가 고른 거리, 지난 프레임에 둔 거리 (둘이 다르면 사용자가 거리를 바꾼 것)
@@ -1573,7 +1574,7 @@ function keepOrbitInRoom() {
     ny = Math.sqrt(Math.max(0, nr * nr - nh * nh));
   }
   const minY = room.floorY + ORBIT.floor - t.y;
-  if (ny < minY) ny = minY;                            // 바닥 30 cm 밑으로는 내려가지 않는다
+  if (ny < minY) ny = minY;                            // 바닥 1 m 밑으로는 내려가지 않는다
   const k = uh > 1e-6 ? nh / uh : 0;
   const nx = ux * k, nz = uz * k;
   if (Math.abs(nx - off.x) > 1e-5 || Math.abs(ny - off.y) > 1e-5 || Math.abs(nz - off.z) > 1e-5) {

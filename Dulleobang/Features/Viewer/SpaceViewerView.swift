@@ -13,6 +13,7 @@ struct ViewerRoute: Identifiable {
     var initialPlacements: [Placement]? = nil
     var startInPlan = false               // 평면(위에서 내려다보기)으로 열기 (상세의 '평면도')
     var ownerIsBroker = false             // 인증 중개사가 올린 매물 (가구 구분에서 '내 가구에도 넣기'를 처음엔 끈다)
+    var photoUris: [String] = []          // 매물 사진: 처음 3D 를 여는 동안 방 미리보기 영상 (12.04)
 }
 
 extension ViewerRoute {
@@ -22,6 +23,7 @@ extension ViewerRoute {
                   roomStateId: roomStateId, knownRoomStateId: knownRoomStateId, openFurnitureTray: openFurnitureTray,
                   openRemoval: openRemoval, initialPlacements: initialPlacements)
         ownerIsBroker = l.agent?.isVerified == true
+        photoUris = l.photoUris
     }
 }
 
@@ -39,6 +41,7 @@ struct SpaceViewerView: View {
     @AppStorage("walkHintShown.v2") private var walkHintShown = false   // 1인칭 조작 안내는 처음 한 번만 (3초)
     @AppStorage(WalkOptions.eyeKey) private var eyeHeight = EyeHeightSlider.defaultHeight
     @State private var walkHint: String?
+    @State private var openingClip = true            // 처음 3D 를 여는 동안 불러오는 표시 뒤에 방 미리보기 영상 (12.04)
     @Environment(\.dismiss) private var dismiss
 
     init(route: ViewerRoute, isBroker: Bool = false) {
@@ -60,6 +63,10 @@ struct SpaceViewerView: View {
             header
             ZStack {
                 ViewerWebView(controller: model.viewer)
+                if openingClip && !route.photoUris.isEmpty {
+                    RoomClip(uris: route.photoUris, dim: 0.35)
+                        .transition(.opacity)
+                }
                 VStack(spacing: DB.Space.s) {
                     HStack(alignment: .top, spacing: DB.Space.s) {
                         if model.overlay && !model.dimensionsText.isEmpty {
@@ -135,6 +142,15 @@ struct SpaceViewerView: View {
                                                                spaceVersion: model.latestSpaceVersion ?? model.spaceVersion)?.roomStateId
             }
             if route.openRemoval && canRemoveAny && !showFurniturePicker { showRemoval = true }
+        }
+        .onChange(of: model.loading) { _, msg in
+            // 처음 장면이 열리면 방 미리보기 영상을 걷는다 (다시 불러올 때는 틀지 않는다).
+            // 뷰어가 첫 장면을 그릴 틈(0.5초)을 두고 걷어 그 사이 검은 화면이 비치지 않게
+            guard msg == nil && openingClip else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                withAnimation(.easeOut(duration: 0.5)) { openingClip = false }
+            }
         }
         .onChange(of: showOwnership) { _, on in if on { model.requestShots() } }     // 가구 사진은 목록을 열 때 찍는다
         .onChange(of: showRemoval) { _, on in if on { model.requestShots() } }
@@ -379,9 +395,12 @@ struct SpaceViewerView: View {
             // 높이(y축): 벽 선반 · 책상 위 스탠드처럼 띄워 놓기. 5 cm씩, 바닥 아래 · 천장 위로는 못 간다
             HStack(spacing: DB.Space.m) {
                 Image(systemName: "arrow.up.and.down").foregroundStyle(.secondary)
-                Text(item.elevation < 0.005 ? "바닥에 놓음" : "바닥에서 \(Int((item.elevation * 100).rounded()))cm 띄움")
+                Text(model.heightText(item))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityValue(item.elevation < 0.005 ? "" : "바닥에서 \(Int((item.elevation * 100).rounded()))센티미터")
                 Spacer()
                 Button { model.dropSelectedToFloor() } label: { Image(systemName: "arrow.down.to.line") }
                     .disabled(!model.canLowerSelected)

@@ -61,9 +61,7 @@ private struct HomeContent: View {
                     }
                 }
 
-                CompareBanner()                         // 둘러방만의 기능: 내 가구가 들어가는 방 찾기
-                    .padding(.horizontal, DB.Space.xl)
-                    .padding(.top, DB.Space.xxl)
+                // '내 가구가 들어가는 방만 보기' 바로가기는 12.04 에 뺐다 (가구로 매물 비교는 관심 매물의 '내 가구로 비교하기')
 
                 VStack(alignment: .leading, spacing: DB.Space.m) {
                     HStack {

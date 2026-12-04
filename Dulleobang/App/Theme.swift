@@ -932,32 +932,3 @@ struct QuickFilterBar: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
-
-/// "내 가구가 들어가는 방 찾기" 바로가기 (홈) → 가구로 매물 비교
-struct CompareBanner: View {
-    var title = "내 가구가 들어가는 방만 보기"
-    var subtitle = "내 가구를 3D 매물에 자동으로 놓아 비교해요"
-
-    var body: some View {
-        NavigationLink(value: AppRoute.compare([])) {
-            HStack(spacing: DB.Space.m) {
-                Image(systemName: "sofa")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 40, height: 40)
-                    .background(DB.accent, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-                VStack(alignment: .leading, spacing: DB.Space.xxs) {
-                    Text(title).font(.subheadline.weight(.bold)).foregroundStyle(DB.ink)
-                    Text(subtitle).font(.caption).foregroundStyle(DB.sub)
-                }
-                Spacer(minLength: DB.Space.xs)
-                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(DB.accentInk)
-            }
-            .padding(DB.Space.m)
-            .background(DB.accentSoft, in: RoundedRectangle(cornerRadius: DB.Radius.m))
-            .overlay(RoundedRectangle(cornerRadius: DB.Radius.m).stroke(DB.accentLine))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
