@@ -188,6 +188,12 @@ final class SpaceViewerModel: ObservableObject {
     private var hasScene = false
     /// 이번 되살리기에서 이미 다룬 저장 배치 (이어서 되살릴 때 건너뛴다: 그 사이 사용자가 뺀 가구가 되살아나지 않게)
     private var restoreHandled: Set<String> = []
+    /// 사용자가 끌거나 돌렸는데 중력을 미룬 가구 (장면을 다시 여는 중 앞 장면에서 끌었다(moveCarried) · 받침이 아직 안 돌아왔다).
+    /// 미룬 중력을 보는 settleOrphans 가 이 가구는 '사용자가 옮긴 것'으로 본다: 3D 에 없는 받침(held) 위라도 떨어진다
+    private var movedWhileDeferred: Set<String> = []
+    /// 끌기 한 번(final 전까지) 동안 실제로 자리가 바뀐 가구. 손가락을 움직이지 않은 탭도 뷰어는 final 을 보내므로
+    /// 그것은 '옮긴 것'으로 치지 않는다 (탭만으로 3D 에 없는 받침 위의 가구가 떨어지지 않게)
+    private var gestureMoved: Set<String> = []
     /// 저장된 배치를 아직 다 되살리지 못했다 (되살리는 중에 장면을 다시 열면 다음 장면이 이어서 되살린다)
     /// (저장 버튼은 이 동안 막는다: 일부만 되살린 목록으로 서버의 배치를 덮어쓰지 않게)
     @Published private(set) var restorePending = false
@@ -242,10 +248,15 @@ final class SpaceViewerModel: ObservableObject {
             restorePending = true
             restoreHandled = []
             restoreIds = nil
+            movedWhileDeferred = []
             held = []                               // 서버의 배치를 처음부터 다시 되살린다 (저장했으면 그 가구도 서버 목록에 있다)
             heldItems = [:]
         }
+        // 끌던 가구는 이제 pendingCarry 에 있다: 다시 열기 전에 이미 옮긴 것은 다시 놓은 뒤의 중력이 옮긴 것으로 보게 넘긴다
+        // (손가락을 떼는 final 은 움직임 없이 올 수 있다. 다시 연 뒤에 옮긴 것은 moveCarried 가 적는다)
+        if keepPlaced { movedWhileDeferred.formUnion(gestureMoved) }
         placed = []
+        gestureMoved = []
         selectedId = nil
         var fellBackToCurrent = false               // 볼 수 없는 입주 상태라 현재 모습으로 연다 (장면을 보내기 전에 실패해도 쓴다)
         do {
@@ -479,7 +490,15 @@ final class SpaceViewerModel: ObservableObject {
             } catch {
                 // 저장된 배치를 받지 못했다 (네트워크 등): 되살리기를 끝난 것으로 치지 않는다. 빈 목록으로 끝내면 저장이 서버의 배치를
                 // 지운다. 저장은 막힌 채로 두고 다음에 장면을 열 때(상태 바꾸기 · 화면 다시 열기) 다시 받는다
-                if !isStale() { toast = "저장된 가구 배치를 불러오지 못했습니다. 방을 다시 열면 다시 불러오고, 그 전에는 저장할 수 없습니다" }
+                if !isStale() {
+                    toast = "저장된 가구 배치를 불러오지 못했습니다. 방을 다시 열면 다시 불러오고, 그 전에는 저장할 수 없습니다"
+                    // 목록을 못 받은 채로도 중력은 돈다 (restoreIds 가 nil 이라 미룰 받침이 없다): 다시 연 장면에서 받침이
+                    // 없어진 가구(다른 입주 상태로 빠진 기존 가구 위)가 떠 있지 않게
+                    if sceneSentGeneration == loadGeneration {
+                        settleOrphans()
+                        recheckAll()
+                    }
+                }
                 return
             }
         }
@@ -612,14 +631,19 @@ final class SpaceViewerModel: ObservableObject {
         case .transform(let id, let x, let z, let yaw, let final):
             guard let i = placed.firstIndex(where: { $0.id == id }) else {
                 moveCarried(id, x: x, z: z, yaw: yaw)       // 장면을 다시 여는 중: 화면에 남은 앞 장면에서 끌었다
+                if final { gestureMoved.remove(id) }
                 return
             }
             let old = placed[i]
             placed[i].x = x
             placed[i].z = z
             placed[i].yaw = Self.normalize(yaw)
+            if Self.spotChanged(old, placed[i]) { gestureMoved.insert(id) }
             carryDependents(of: old, to: placed[i])     // 위에 얹힌 가구도 같이 끌린다
-            if final { settleIfResting(i, moved: true) }    // 놓으면 중력: 받쳐 줄 윗면이 없으면 떨어진다
+            if final {
+                // 놓으면 중력: 받쳐 줄 윗면이 없으면 떨어진다. 실제로 옮겼을 때만 '사용자가 옮긴 것'(탭은 아님)
+                settleIfResting(i, moved: gestureMoved.remove(id) != nil)
+            }
             recheckAll()
         }
     }
@@ -739,6 +763,22 @@ final class SpaceViewerModel: ObservableObject {
             guard sceneSentGeneration == loadGeneration else { return }
             // 같은 가구가 두 번 들어가지 않게: 내려받는 동안 같은 가구를 또 고르거나, 저장된 배치를 되살리는 중에 고른 경우
             guard !placed.contains(where: { $0.id == f.id }) else { return }
+            // 자리는 내려받은 뒤의 것으로: 3D 에 못 놓았던 가구(held)나 다시 놓기를 기다리던 가구(pendingCarry)는 내려받는 동안
+            // 받침을 따라 옮겨졌을 수 있다(carryStack · moveCarried). 부를 때 넘긴 자리로 놓으면 받침의 옛 자리에 놓여 떨어진다
+            var x = x, z = z, yaw = yaw, elevation = elevation, supportedBy = supportedBy
+            if let h = held.first(where: { $0.furnitureId == f.id }) {
+                x = h.position.x
+                z = h.position.z
+                yaw = h.rotation.yaw
+                elevation = max(0, h.position.y - baseFloorY)
+                supportedBy = elevation < 0.005 ? nil : h.supportedBy
+            } else if let p = pendingCarry?.first(where: { $0.id == f.id }) {
+                x = p.x
+                z = p.z
+                yaw = p.yaw
+                elevation = p.elevation
+                supportedBy = p.supportedBy
+            }
             names[f.id] = f.label
             // 받침 위에 놓을 가구는 받침 윗면 높이 그대로(천장에 깎지 않는다: 깎으면 받침 속에 박힌다. .bounds 와 같은 규칙).
             // 구조 없는 방에서 이미 바닥을 잡았으면 기존 가구 받침은 그 윗면에서 다시 잰다 (저장 때와 바닥이 조금 다를 수 있다)
@@ -856,7 +896,12 @@ final class SpaceViewerModel: ObservableObject {
            !(room?.objects.contains { $0.objectId == s } ?? false),
            (restorePending && (restoreIds?.contains(s) ?? false) && !restoreHandled.contains(s))
             || (pendingCarry?.contains { $0.id == s } ?? false)
-            || (!moved && held.contains(where: { $0.furnitureId == s })) { return }
+            || (!moved && held.contains(where: { $0.furnitureId == s })) {
+            // 사용자가 옮겼는데 받침이 아직 안 돌아와 미룬다: 끝날 때의 settleOrphans 가 옮긴 것으로 본다
+            // (그 받침이 결국 held 로 남아도 떨어진다)
+            if moved { movedWhileDeferred.insert(placed[i].id) }
+            return
+        }
         let bottom = placed[i].elevation
         let on = stackLevels(i, clearance: false, ceiling: false).last { $0.elevation <= bottom + 0.01 }
         setElevation(i, on?.elevation ?? 0, supportedBy: on?.id, clampToCeiling: false)   // 아래로만 가니 천장에 깎지 않는다
@@ -912,9 +957,11 @@ final class SpaceViewerModel: ObservableObject {
             if let on = stackLevels(k, clearance: false, ceiling: false).first(where: { abs($0.elevation - placed[k].elevation) < 0.01 }) {
                 placed[k].supportedBy = on.id
             } else {
-                settleIfResting(k)
+                // 중력을 미루는 동안 사용자가 옮긴 가구는 옮긴 것으로 (3D 에 없는 받침(held) 위라도 떨어진다)
+                settleIfResting(k, moved: movedWhileDeferred.contains(placed[k].id))
             }
         }
+        movedWhileDeferred = []                         // 미룬 중력을 다 봤다 (이 guard 를 지나면 미룰 까닭이 없다)
         settleHeld()
     }
 
@@ -1018,7 +1065,14 @@ final class SpaceViewerModel: ObservableObject {
         pendingCarry?[i].x = new.x
         pendingCarry?[i].z = new.z
         pendingCarry?[i].yaw = new.yaw
+        // 다시 놓은 뒤의 중력(settleOrphans)이 이 가구는 사용자가 옮긴 것으로 본다 (3D 에 없는 받침 위라도 떨어진다)
+        if let now = pendingCarry?[i], Self.spotChanged(old, now) { movedWhileDeferred.insert(id) }
         carryStack(on: id, from: (x: old.x, z: old.z, yaw: old.yaw, elevation: old.elevation), to: new)
+    }
+
+    /// 끌기 · 돌리기로 자리가 바뀌었는가 (0.1 mm · 0.01° 넘게)
+    private static func spotChanged(_ a: PlacedItem, _ b: PlacedItem) -> Bool {
+        abs(a.x - b.x) > 1e-4 || abs(a.z - b.z) > 1e-4 || abs(normalize(a.yaw - b.yaw)) > 0.01
     }
 
     /// carryDependents 의 본체 (받침 id 의 자리 old → new). 놓인 가구는 뷰어에도 보낸다.
@@ -1090,6 +1144,8 @@ final class SpaceViewerModel: ObservableObject {
         restoreHandled.insert(id)
         held.removeAll { $0.furnitureId == id }
         heldItems[id] = nil
+        gestureMoved.remove(id)                     // 끌던 중에 뺐으면 final 이 오지 않는다 (다시 놓은 뒤의 탭이 옮긴 것으로 잡히지 않게)
+        movedWhileDeferred.remove(id)
         viewer.call("removeFurniture", id)
         selectedId = nil
         for k in placed.indices where placed[k].supportedBy == id { settleIfResting(k) }
