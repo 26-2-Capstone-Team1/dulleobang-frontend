@@ -57,6 +57,10 @@ final class ViewerController: ObservableObject {
     let webView: WKWebView
     @Published private(set) var isReady = false
     var onEvent: (@MainActor (ViewerEvent) -> Void)?
+    /// 지금 장면의 표 (SpaceViewerModel 이 loadScene 을 보내기 직전에 정한다). 장면 이벤트(loaded · progress · error · meshFailed ·
+    /// bounds)에 다른 표가 붙어 오면 앞 장면에서 늦게 온 것이라 버린다: 뷰어가 다음 loadScene 을 돌기 직전에 보낸 앞 장면의 실패를
+    /// 새 장면의 실패로 받지 않게. nil = 거르지 않는다 (파일 미리보기). 표가 없는 이벤트(ready · 가구 · 선택 등)는 그대로 받는다
+    var sceneToken: Int?
 
     private var pending: [String] = []
     private let proxy = ScriptMessageProxy()
@@ -108,6 +112,8 @@ final class ViewerController: ObservableObject {
     }
 
     private func receive(_ body: Any) {
+        if let want = sceneToken, let d = body as? [String: Any],
+           let got = (d["token"] as? NSNumber)?.intValue, got != want { return }     // 앞 장면의 이벤트
         guard let ev = ViewerEvent(body) else { return }
         if case .ready = ev {
             isReady = true

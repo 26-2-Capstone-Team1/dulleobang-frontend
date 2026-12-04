@@ -132,7 +132,7 @@ struct SpaceViewerView: View {
             }
             if myRoomStateId == nil {           // 전에 만들어 둔 내 입주 상태가 있으면 "입주 예상 보기"로 바로 갈 수 있게
                 myRoomStateId = await RoomStateAPI.latestReady(listingId: model.listingId,
-                                                               spaceVersion: model.spaceVersion)?.roomStateId
+                                                               spaceVersion: model.latestSpaceVersion ?? model.spaceVersion)?.roomStateId
             }
             if route.openRemoval && canRemoveAny && !showFurniturePicker { showRemoval = true }
         }
@@ -144,7 +144,7 @@ struct SpaceViewerView: View {
             myRoomStateId = nil
             Task {
                 myRoomStateId = await RoomStateAPI.latestReady(listingId: model.listingId,
-                                                               spaceVersion: model.spaceVersion)?.roomStateId
+                                                               spaceVersion: model.latestSpaceVersion ?? model.spaceVersion)?.roomStateId
             }
         }
         .sheet(isPresented: $showFurniturePicker) {
@@ -234,7 +234,7 @@ struct SpaceViewerView: View {
                 tool("치수", icon: "ruler", on: model.overlay) { model.overlay.toggle() }
                 tool("가구 빼기", icon: "sparkles", enabled: canRemoveAny && model.loading == nil) { showRemoval = true }
                 tool("내 가구", icon: "sofa") { showFurniturePicker = true }
-                tool("저장", icon: "square.and.arrow.down", enabled: !model.placed.isEmpty && !model.restorePending) { Task { await model.save() } }
+                tool("저장", icon: "square.and.arrow.down", enabled: model.canSave) { Task { await model.save() } }
                 if isBroker && !model.objects.isEmpty {
                     tool("가구 구분", icon: "tag") { showOwnership = true }
                 }
