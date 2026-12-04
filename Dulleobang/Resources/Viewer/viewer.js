@@ -1503,12 +1503,15 @@ function resetView() { setMode(mode, true); }
 
 // ---- 평면: 카메라가 방 밖으로 나가지 않게 (사용자 12.03)
 // 카메라는 늘 방 안(윤곽과 벽선에서 15 cm 안쪽) 위에 있고, 돌리는 중심에서 카메라 쪽으로 곧게 가도 벽선을 넘지 않는다.
-// 위에서 내려다보다가 다가가면 방 안으로 내려온다. 돌리거나 기울여 밖으로 나가려 하면 같은 거리에서 위로 세운다.
-// 바닥 30 cm 밑으로는 내려가지 않는다. 돌리는 중심은 방 안 바닥(벽에서 20 cm 안쪽)이고, 두 손가락으로 밀면 벽을 따라 미끄러진다.
+// 기울여 옆에서 보려다 벽에 막히면 같은 각도 그대로 돌리는 중심 쪽으로 다가와 방 안에서 옆으로 본다 (사용자 12.04: 예전에는 같은
+// 거리에서 위로 세워서 옆에서 볼 수 없었다). 벌리거나 오므려 고른 거리는 기억했다가, 다시 세워 벽에서 멀어지면 천천히 되돌린다.
+// 다가오다 1 m 안으로 들어오면 그때는 1 m 를 지키며 위로 세운다. 바닥 30 cm 밑으로는 내려가지 않는다.
+// 돌리는 중심은 방 안 바닥(벽에서 20 cm 안쪽)이고, 두 손가락으로 밀면 벽을 따라 미끄러진다.
 // 카메라가 천장 높이 근처나 그보다 위면 천장을 잘라 낸다 (updateCeilingCut)
-const ORBIT = { inset: 0.2, wall: 0.15, floor: 0.3 };
+const ORBIT = { inset: 0.2, wall: 0.15, floor: 0.3, near: 1.0 };
 const _orbitOff = new THREE.Vector3(), _orbitLast = new THREE.Vector3();
 let orbitRoom = null;                    // _orbitLast 를 잡은 방. 방이 바뀌거나 평면을 새로 열면 null
+let orbitWantR = 0, orbitSetR = -1;      // 사용자가 고른 거리, 지난 프레임에 둔 거리 (둘이 다르면 사용자가 거리를 바꾼 것)
 // 평면에서 돌리는 중심의 첫 자리. 방 범위 가운데가 방 안이 아니면(L자 방의 꺾인 곳 등) 가운데에서 가장 가까운 방 안 자리
 function orbitHome() {
   const c = roomCenter(), need = ORBIT.inset + 0.05;
@@ -1543,6 +1546,7 @@ function keepOrbitInRoom() {
   let tx = t.x, tz = t.z;
   if (orbitRoom !== room) {
     if (roomClear(tx, tz) < ORBIT.inset) { const h = orbitHome(); tx = h.x; tz = h.z; }
+    orbitSetR = -1;                                    // 고른 거리도 새로 잰다
   } else if (tx !== _orbitLast.x || tz !== _orbitLast.z) {
     [tx, tz] = slideTarget(_orbitLast.x, _orbitLast.z, tx, tz);
   }
@@ -1552,17 +1556,32 @@ function keepOrbitInRoom() {
     camera.position.x += dx; camera.position.y += dy; camera.position.z += dz;
   }
   _orbitLast.copy(t); orbitRoom = room;
-  const off = _orbitOff.copy(camera.position).sub(t), r = off.length(), hl = Math.hypot(off.x, off.z);
-  let nh = hl > 1e-6 ? hl * clearRun(t.x, t.z, t.x + off.x, t.z + off.z, ORBIT.wall) : hl;   // 같은 방향에서 방 안에 드는 가장 먼 수평 거리
-  let ny = Math.sqrt(Math.max(0, r * r - nh * nh));                    // 거리는 그대로 두고 위로 세운다
+  const off = _orbitOff.copy(camera.position).sub(t), r = off.length();
+  if (r < 1e-6) return;
+  if (orbitSetR < 0 || Math.abs(r - orbitSetR) > 1e-3) orbitWantR = r;   // 사용자가 거리를 바꿨다 (또는 처음)
+  const ux = off.x / r, uy = off.y / r, uz = off.z / r, uh = Math.hypot(ux, uz), want = orbitWantR;
+  // 같은 각도로 고른 거리만큼 갔을 때 수평으로 벽선을 넘지 않는 몫
+  const f = uh > 1e-6 ? clearRun(t.x, t.z, t.x + ux * want, t.z + uz * want, ORBIT.wall) : 1;
+  const keep = Math.min(want, ORBIT.near);
+  let nr = want * f, nh, ny;
+  if (nr >= keep) {                                    // 같은 각도로 방 안에 드는 데까지 (멀어질 때는 천천히)
+    if (nr > r) nr = Math.min(nr, r + Math.max(0.03, (nr - r) * 0.25));
+    nh = uh * nr; ny = uy * nr;
+  } else {                                             // 벽에 너무 붙는다: keep 거리를 지키며 위로 세운다
+    nr = keep;
+    nh = Math.min(uh * want * f, nr);
+    ny = Math.sqrt(Math.max(0, nr * nr - nh * nh));
+  }
   const minY = room.floorY + ORBIT.floor - t.y;
-  if (ny < minY) { ny = Math.min(r, minY); nh = Math.min(nh, Math.sqrt(Math.max(0, r * r - ny * ny))); }
-  if (Math.abs(nh - hl) > 1e-5 || Math.abs(ny - off.y) > 1e-5) {
-    const k = hl > 1e-6 ? nh / hl : 0;
-    off.set(off.x * k, ny, off.z * k);
+  if (ny < minY) ny = minY;                            // 바닥 30 cm 밑으로는 내려가지 않는다
+  const k = uh > 1e-6 ? nh / uh : 0;
+  const nx = ux * k, nz = uz * k;
+  if (Math.abs(nx - off.x) > 1e-5 || Math.abs(ny - off.y) > 1e-5 || Math.abs(nz - off.z) > 1e-5) {
+    off.set(nx, ny, nz);
     camera.position.copy(t).add(off);
     camera.lookAt(t);
   }
+  orbitSetR = off.length();
 }
 function updateCeilingCut() {
   const cut = room && mode !== 'walk' && camera.position.y > room.ceilingY - 0.3 ? room.ceilingY - 0.12 : 1e6;
